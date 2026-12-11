@@ -1,0 +1,6 @@
+{
+  "name": "EQPineapple",
+  "description": "Professional wide-range equalizer (1 Hz - 32 kHz) with precise ±1 dB controls, 3-band simple mode, system-wide audio support, and custom presets.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

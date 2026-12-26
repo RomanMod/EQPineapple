@@ -1,11 +1,16 @@
-name: Build Debug APK
+name: Build APK & Publish Release
 
 on:
   push:
+    tags-ignore:
+      - 'latest'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
-  build-debug-apk:
+  build-apk:
     runs-on: ubuntu-latest
 
     steps:
@@ -51,9 +56,29 @@ jobs:
       - name: Build Debug APK
         run: ./gradlew :app:assembleDebug -PappIdOverride=com.romanmod.eqpineapple --stacktrace
 
+      - name: Prepare APK file for Releases
+        run: |
+          APK_PATH=$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n 1)
+          if [ -z "$APK_PATH" ]; then
+            echo "::error::APK file not found in app/build/outputs/apk/debug"
+            exit 1
+          fi
+          cp "$APK_PATH" EQPineapple.apk
+
+      - name: Publish APK to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: EQPineapple (последняя сборка)
+          body: |
+            Свежий установочный файл **EQPineapple.apk** (собирается автоматически без паролей и ключей, обновляется поверх предыдущей версии).
+            Коммит: `${{ github.sha }}`
+          files: EQPineapple.apk
+          make_latest: "true"
+
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: eqpineapple-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: EQPineapple.apk
           if-no-files-found: error

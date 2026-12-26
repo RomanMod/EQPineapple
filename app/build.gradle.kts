@@ -16,8 +16,8 @@ android {
     applicationId = providers.gradleProperty("appIdOverride").orNull ?: "com.aistudio.proequalizer.vkzxq"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = providers.gradleProperty("versionCodeOverride").orNull?.toIntOrNull() ?: 2
+    versionName = providers.gradleProperty("versionNameOverride").orNull ?: "2026.12.26"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

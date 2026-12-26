@@ -47,6 +47,15 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
+      - name: Compute app version
+        id: version
+        run: |
+          VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
+          VERSION_NAME="$(date -u +'%Y.%m.%d').${GITHUB_RUN_NUMBER}"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Building EQPineapple v${VERSION_NAME} (code ${VERSION_CODE})"
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
@@ -54,7 +63,12 @@ jobs:
         run: chmod +x gradlew
 
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug -PappIdOverride=com.romanmod.eqpineapple --stacktrace
+        run: >-
+          ./gradlew :app:assembleDebug
+          -PappIdOverride=com.romanmod.eqpineapple
+          -PversionCodeOverride=${{ steps.version.outputs.version_code }}
+          -PversionNameOverride=${{ steps.version.outputs.version_name }}
+          --stacktrace
 
       - name: Prepare APK file for Releases
         run: |
@@ -69,8 +83,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: EQPineapple (последняя сборка)
+          name: EQPineapple v${{ steps.version.outputs.version_name }}
           body: |
+            Версия: **${{ steps.version.outputs.version_name }}** (код сборки `${{ steps.version.outputs.version_code }}`)
             Свежий установочный файл **EQPineapple.apk** (собирается автоматически без паролей и ключей, обновляется поверх предыдущей версии).
             Коммит: `${{ github.sha }}`
           files: EQPineapple.apk

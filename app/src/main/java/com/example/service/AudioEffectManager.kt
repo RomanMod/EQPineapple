@@ -1,15 +1,18 @@
 package com.example.service
 
 import android.content.Context
-import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
 import android.media.AudioTrack
-import android.media.audiofx.AudioEffect
 import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
 import android.media.audiofx.Virtualizer
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import com.example.model.EqBand
 import kotlinx.coroutines.CoroutineScope
@@ -22,22 +25,23 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.PI
-import kotlin.math.ln
 import kotlin.math.sin
 
 /**
  * Holder for complete audio effect rack assigned to an external app's audio session.
- * Essential for apps like Spotify and AIMP that run dedicated AudioTracks.
+ * Uses DynamicsProcessing (API 28+) when available, with legacy Equalizer fallback.
  */
 data class SessionAudioEffects(
     val sessionId: Int,
     val packageName: String?,
+    val dpEngine: DynamicsProcessingEngine?,
     val equalizer: Equalizer?,
     val bassBoost: BassBoost?,
     val virtualizer: Virtualizer?,
     val loudnessEnhancer: LoudnessEnhancer?
 ) {
     fun release() {
+        try { dpEngine?.release() } catch (_: Throwable) {}
         try { equalizer?.release() } catch (_: Throwable) {}
         try { bassBoost?.release() } catch (_: Throwable) {}
         try { virtualizer?.release() } catch (_: Throwable) {}
@@ -58,6 +62,8 @@ class AudioEffectManager private constructor(private val context: Context) {
 
     companion object {
         private const val TAG = "AudioEffectManager"
+        private const val REACQUIRE_COOLDOWN_MS = 2000L
+        private val PRIORITY_CANDIDATES = intArrayOf(Int.MAX_VALUE, 10000, 0)
 
         @Volatile
         private var instance: AudioEffectManager? = null
@@ -69,17 +75,29 @@ class AudioEffectManager private constructor(private val context: Context) {
         }
     }
 
-    // Global session (session 0 - handles mixed audio output across Android)
+    // Modern Global Engine (session 0, Android 9+): processes YouTube, TikTok, Instagram, Chrome, games
+    private var globalDpEngine: DynamicsProcessingEngine? = null
+
+    // Legacy Global Effects (session 0): fallback when DP is unavailable or on Android 7–8
     private var globalEqualizer: Equalizer? = null
     private var bassBoost: BassBoost? = null
     private var virtualizer: Virtualizer? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
 
-    // Track active third-party audio sessions (e.g. Spotify, AIMP, YouTube Music, Poweramp)
+    // Dedicated third-party player sessions (Spotify, AIMP, Poweramp, test tone, etc.)
     private val activeSessions = mutableMapOf<Int, SessionAudioEffects>()
 
     private val _attachedApps = MutableStateFlow<List<String>>(listOf("Система (Global)"))
     val attachedApps: StateFlow<List<String>> = _attachedApps.asStateFlow()
+
+    private val _activeEngineLabel = MutableStateFlow("Инициализация…")
+    val activeEngineLabel: StateFlow<String> = _activeEngineLabel.asStateFlow()
+
+    private val _hasGlobalControl = MutableStateFlow(true)
+    val hasGlobalControl: StateFlow<Boolean> = _hasGlobalControl.asStateFlow()
+
+    private val _isMediaPlaying = MutableStateFlow(false)
+    val isMediaPlaying: StateFlow<Boolean> = _isMediaPlaying.asStateFlow()
 
     private var isEnabled = true
     private val _enabledFlow = MutableStateFlow(true)
@@ -94,7 +112,15 @@ class AudioEffectManager private constructor(private val context: Context) {
     private var bassBoostPercent: Int = 0
     private var virtualizerPercent: Int = 0
 
-    // Speaker 2 Phase Shift & Polarity
+    @Volatile
+    private var lastReacquireMs: Long = 0L
+
+    @Volatile
+    private var playbackCallbackRegistered = false
+
+    private var audioPlaybackCallback: AudioManager.AudioPlaybackCallback? = null
+
+    // Speaker 2 Phase Shift & Polarity (used by stereo test generator)
     var phaseShiftDeg: Int = 0
         private set
     var isPhaseInverted: Boolean = false
@@ -122,28 +148,83 @@ class AudioEffectManager private constructor(private val context: Context) {
 
     init {
         initEffects()
+        registerPlaybackMonitor()
+    }
+
+    private inline fun <T> tryPriorities(create: (Int) -> T): T? {
+        for (priority in PRIORITY_CANDIDATES) {
+            try {
+                return create(priority)
+            } catch (_: Throwable) {}
+        }
+        return null
+    }
+
+    private fun isUsingGlobalDp(): Boolean {
+        val dp = globalDpEngine ?: return false
+        return dp.hasControl()
     }
 
     @Synchronized
-    fun initEffects() {
-        try {
-            // Global Audio Session ID = 0 applies to the system-wide mixed audio output
+    fun initEffects(forceRecreate: Boolean = false) {
+        if (forceRecreate) {
+            releaseGlobalEffects()
+        }
+
+        // 1. Primary Global Engine: DynamicsProcessing (API 28+)
+        // Works directly on Android's global output mix (Session 0) for TikTok, YouTube, etc.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            if (globalDpEngine == null) {
+                globalDpEngine = DynamicsProcessingEngine.create(
+                    sessionId = 0,
+                    onControlChanged = { granted ->
+                        audioScope.launch {
+                            handleGlobalControlChange(granted)
+                        }
+                    },
+                    onEnableChanged = { effectEnabled ->
+                        if (isEnabled && !effectEnabled) {
+                            audioScope.launch {
+                                ensureGlobalEffectsHealthy()
+                            }
+                        }
+                    }
+                )
+            }
+        }
+
+        val dpActive = isUsingGlobalDp()
+
+        if (dpActive) {
+            // Release/disable legacy EQ/Bass/Loudness on session 0 to avoid double-EQ distortion
+            releaseLegacyEqBassLoudness()
+            globalDpEngine?.applyState(
+                bands = currentBands,
+                masterGainDb = masterGainDb,
+                preampDb = preampDb,
+                bassBoostPercent = bassBoostPercent,
+                enabled = isEnabled
+            )
+            _hasGlobalControl.value = true
+            _activeEngineLabel.value = "DynamicsProcessing ${globalDpEngine?.bandCount ?: 16}-пол."
+        } else {
+            // 2. Fallback: Initialize each legacy effect independently so one failure never blocks others
             if (globalEqualizer == null) {
-                globalEqualizer = Equalizer(10000, 0).apply {
-                    enabled = isEnabled
+                globalEqualizer = tryPriorities { p ->
+                    Equalizer(p, 0).apply {
+                        enabled = isEnabled
+                    }
                 }
-                Log.d(TAG, "Global Equalizer initialized. Bands: ${globalEqualizer?.numberOfBands}")
+                if (globalEqualizer != null) {
+                    Log.d(TAG, "Legacy Global Equalizer initialized. Bands: ${globalEqualizer?.numberOfBands}")
+                }
             }
 
             if (bassBoost == null) {
-                bassBoost = BassBoost(10000, 0).apply {
-                    enabled = isEnabled
-                }
-            }
-
-            if (virtualizer == null) {
-                virtualizer = Virtualizer(10000, 0).apply {
-                    enabled = isEnabled
+                bassBoost = tryPriorities { p ->
+                    BassBoost(p, 0).apply {
+                        enabled = isEnabled
+                    }
                 }
             }
 
@@ -153,11 +234,211 @@ class AudioEffectManager private constructor(private val context: Context) {
                         enabled = isEnabled
                     }
                 } catch (e: Throwable) {
-                    Log.w(TAG, "LoudnessEnhancer not supported on this device/session", e)
+                    Log.w(TAG, "LoudnessEnhancer not supported on session 0: ${e.message}")
                 }
             }
+
+            val legacyEq = globalEqualizer
+            val legacyControl = legacyEq?.let {
+                try { it.hasControl() } catch (_: Throwable) { true }
+            } ?: (globalDpEngine != null)
+
+            if (legacyEq != null) {
+                applyBandsToEqualizer(legacyEq, currentBands)
+                legacyEq.enabled = isEnabled
+            }
+            bassBoost?.let {
+                try {
+                    if (it.strengthSupported) it.setStrength((bassBoostPercent * 10).toShort())
+                    it.enabled = isEnabled
+                } catch (_: Throwable) {}
+            }
+            applyLoudnessToEnhancer(loudnessEnhancer)
+            loudnessEnhancer?.let {
+                try { it.enabled = isEnabled } catch (_: Throwable) {}
+            }
+
+            _hasGlobalControl.value = legacyControl
+            _activeEngineLabel.value = when {
+                legacyEq != null && legacyControl ->
+                    "Системный EQ (${legacyEq.numberOfBands} пол.)"
+                legacyEq != null && !legacyControl ->
+                    "Конфликт контроля (откл. Dolby/EQ)"
+                else -> "Ограничено системой"
+            }
+        }
+
+        // 3. Always attach Virtualizer independently for 3D Surround (DP does not virtualize stereo)
+        if (virtualizer == null) {
+            virtualizer = tryPriorities { p ->
+                Virtualizer(p, 0).apply {
+                    enabled = isEnabled
+                }
+            }
+        }
+        virtualizer?.let {
+            try {
+                if (it.strengthSupported) it.setStrength((virtualizerPercent * 10).toShort())
+                it.enabled = isEnabled
+            } catch (_: Throwable) {}
+        }
+
+        updateAttachedAppsList()
+    }
+
+    private fun releaseLegacyEqBassLoudness() {
+        try { globalEqualizer?.release() } catch (_: Throwable) {}
+        globalEqualizer = null
+        try { bassBoost?.release() } catch (_: Throwable) {}
+        bassBoost = null
+        try { loudnessEnhancer?.release() } catch (_: Throwable) {}
+        loudnessEnhancer = null
+    }
+
+    private fun releaseGlobalEffects() {
+        try { globalDpEngine?.release() } catch (_: Throwable) {}
+        globalDpEngine = null
+        releaseLegacyEqBassLoudness()
+        try { virtualizer?.release() } catch (_: Throwable) {}
+        virtualizer = null
+    }
+
+    private fun handleGlobalControlChange(granted: Boolean) {
+        _hasGlobalControl.value = granted
+        if (!granted) {
+            val now = System.currentTimeMillis()
+            if (now - lastReacquireMs > REACQUIRE_COOLDOWN_MS) {
+                lastReacquireMs = now
+                initEffects(forceRecreate = true)
+            } else {
+                _activeEngineLabel.value = "Конфликт контроля (откл. Dolby/EQ)"
+            }
+        } else {
+            syncGlobalState()
+        }
+    }
+
+    /**
+     * Watches Android's AudioPlaybackConfiguration (zero extra permissions required).
+     * When TikTok, YouTube, Instagram, or Chrome begins playing media, we verify that
+     * our global audio processor is still attached, enabled, and holds the latest curve.
+     */
+    private fun registerPlaybackMonitor() {
+        if (playbackCallbackRegistered || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            val callback = object : AudioManager.AudioPlaybackCallback() {
+                override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
+                    val mediaActive = configs?.any { cfg ->
+                        try {
+                            cfg.audioAttributes.usage == AudioAttributes.USAGE_MEDIA ||
+                                cfg.audioAttributes.usage == AudioAttributes.USAGE_GAME
+                        } catch (_: Throwable) {
+                            false
+                        }
+                    } ?: false
+
+                    val becameActive = mediaActive && !_isMediaPlaying.value
+                    _isMediaPlaying.value = mediaActive
+                    updateAttachedAppsList()
+
+                    if (mediaActive) {
+                        audioScope.launch {
+                            if (becameActive) {
+                                delay(120) // let AudioFlinger finish routing the new YouTube/TikTok stream
+                            }
+                            ensureGlobalEffectsHealthy()
+                        }
+                    }
+                }
+            }
+            audioPlaybackCallback = callback
+            am.registerAudioPlaybackCallback(callback, Handler(Looper.getMainLooper()))
+            playbackCallbackRegistered = true
+
+            // Seed initial state immediately
+            val initialMedia = am.activePlaybackConfigurations.any { cfg ->
+                try {
+                    cfg.audioAttributes.usage == AudioAttributes.USAGE_MEDIA ||
+                        cfg.audioAttributes.usage == AudioAttributes.USAGE_GAME
+                } catch (_: Throwable) {
+                    false
+                }
+            }
+            _isMediaPlaying.value = initialMedia
+            updateAttachedAppsList()
         } catch (e: Throwable) {
-            Log.e(TAG, "Error initializing system audio effects: ${e.message}")
+            Log.w(TAG, "AudioPlaybackCallback registration warning: ${e.message}")
+        }
+    }
+
+    @Synchronized
+    fun ensureGlobalEffectsHealthy() {
+        val dp = globalDpEngine
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            if (dp == null || !dp.hasControl()) {
+                val now = System.currentTimeMillis()
+                if (now - lastReacquireMs > REACQUIRE_COOLDOWN_MS) {
+                    lastReacquireMs = now
+                    initEffects(forceRecreate = true)
+                    return
+                }
+            } else if (isEnabled && !dp.isEffectEnabled()) {
+                dp.applyState(
+                    bands = currentBands,
+                    masterGainDb = masterGainDb,
+                    preampDb = preampDb,
+                    bassBoostPercent = bassBoostPercent,
+                    enabled = true
+                )
+            }
+        } else {
+            val eq = globalEqualizer
+            if (eq == null) {
+                initEffects(forceRecreate = false)
+            } else if (isEnabled) {
+                try {
+                    if (!eq.enabled) eq.enabled = true
+                    applyBandsToEqualizer(eq, currentBands)
+                } catch (_: Throwable) {}
+            }
+        }
+    }
+
+    @Synchronized
+    private fun syncGlobalState() {
+        if (isUsingGlobalDp()) {
+            globalDpEngine?.applyState(
+                bands = currentBands,
+                masterGainDb = masterGainDb,
+                preampDb = preampDb,
+                bassBoostPercent = bassBoostPercent,
+                enabled = isEnabled
+            )
+            _hasGlobalControl.value = true
+            _activeEngineLabel.value = "DynamicsProcessing ${globalDpEngine?.bandCount ?: 16}-пол."
+        } else {
+            globalEqualizer?.let {
+                applyBandsToEqualizer(it, currentBands)
+                try { it.enabled = isEnabled } catch (_: Throwable) {}
+            }
+            bassBoost?.let {
+                try {
+                    if (it.strengthSupported) it.setStrength((bassBoostPercent * 10).toShort())
+                    it.enabled = isEnabled
+                } catch (_: Throwable) {}
+            }
+            loudnessEnhancer?.let {
+                applyLoudnessToEnhancer(it)
+                try { it.enabled = isEnabled } catch (_: Throwable) {}
+            }
+        }
+
+        virtualizer?.let {
+            try {
+                if (it.strengthSupported) it.setStrength((virtualizerPercent * 10).toShort())
+                it.enabled = isEnabled
+            } catch (_: Throwable) {}
         }
     }
 
@@ -165,13 +446,35 @@ class AudioEffectManager private constructor(private val context: Context) {
     fun setEnabled(enabled: Boolean) {
         isEnabled = enabled
         _enabledFlow.value = enabled
+        if (enabled && globalDpEngine == null && globalEqualizer == null) {
+            initEffects(forceRecreate = false)
+        }
         try {
-            globalEqualizer?.enabled = enabled
-            bassBoost?.enabled = enabled
+            if (isUsingGlobalDp()) {
+                globalDpEngine?.applyState(
+                    bands = currentBands,
+                    masterGainDb = masterGainDb,
+                    preampDb = preampDb,
+                    bassBoostPercent = bassBoostPercent,
+                    enabled = enabled
+                )
+            } else {
+                globalEqualizer?.enabled = enabled
+                bassBoost?.enabled = enabled
+                loudnessEnhancer?.enabled = enabled
+            }
             virtualizer?.enabled = enabled
-            loudnessEnhancer?.enabled = enabled
 
             activeSessions.values.forEach { s ->
+                try {
+                    s.dpEngine?.applyState(
+                        bands = currentBands,
+                        masterGainDb = masterGainDb,
+                        preampDb = preampDb,
+                        bassBoostPercent = bassBoostPercent,
+                        enabled = enabled
+                    )
+                } catch (_: Throwable) {}
                 try { s.equalizer?.enabled = enabled } catch (_: Throwable) {}
                 try { s.bassBoost?.enabled = enabled } catch (_: Throwable) {}
                 try { s.virtualizer?.enabled = enabled } catch (_: Throwable) {}
@@ -203,14 +506,38 @@ class AudioEffectManager private constructor(private val context: Context) {
     }
 
     /**
-     * Map the professional frequency points (1 Hz to 32 kHz) to the hardware bands.
+     * Apply the professional frequency curve (1 Hz to 32 kHz) to both global output mix
+     * (YouTube, TikTok, browsers, games) and all attached third-party player sessions.
      */
     @Synchronized
     fun applyBands(bands: List<EqBand>) {
         currentBands = bands
-        applyBandsToEqualizer(globalEqualizer, bands)
+
+        if (isUsingGlobalDp()) {
+            globalDpEngine?.applyState(
+                bands = bands,
+                masterGainDb = masterGainDb,
+                preampDb = preampDb,
+                bassBoostPercent = bassBoostPercent,
+                enabled = isEnabled
+            )
+        } else {
+            applyBandsToEqualizer(globalEqualizer, bands)
+        }
+
         activeSessions.values.forEach { s ->
-            applyBandsToEqualizer(s.equalizer, bands)
+            val dp = s.dpEngine
+            if (dp != null && dp.hasControl()) {
+                dp.applyState(
+                    bands = bands,
+                    masterGainDb = masterGainDb,
+                    preampDb = preampDb,
+                    bassBoostPercent = bassBoostPercent,
+                    enabled = isEnabled
+                )
+            } else {
+                applyBandsToEqualizer(s.equalizer, bands)
+            }
         }
     }
 
@@ -225,12 +552,9 @@ class AudioEffectManager private constructor(private val context: Context) {
                 val hwCenterFreqMilliHz = eq.getCenterFreq(i.toShort())
                 val hwCenterFreqHz = hwCenterFreqMilliHz / 1000f
 
-                // Interpolate gain in dB from user curve at this center frequency
-                // If masterGainDb is negative, it cuts overall system volume
                 val baseDb = interpolateGainAtFreq(hwCenterFreqHz, bands)
                 val targetDb = baseDb + (if (masterGainDb < 0f) masterGainDb else 0f)
 
-                // 1 dB = 100 mB
                 val targetMb = (targetDb * 100f).toInt().coerceIn(minRange, maxRange)
                 eq.setBandLevel(i.toShort(), targetMb.toShort())
             }
@@ -243,47 +567,54 @@ class AudioEffectManager private constructor(private val context: Context) {
      * Logarithmic interpolation of gain for any frequency f between 1 Hz and 32 kHz.
      */
     fun interpolateGainAtFreq(targetFreqHz: Float, bands: List<EqBand>): Float {
-        if (bands.isEmpty()) return 0f
-        if (targetFreqHz <= bands.first().freqHz) return bands.first().gainDb
-        if (targetFreqHz >= bands.last().freqHz) return bands.last().gainDb
-
-        // Find surrounding bands
-        for (i in 0 until bands.size - 1) {
-            val b1 = bands[i]
-            val b2 = bands[i + 1]
-            if (targetFreqHz in b1.freqHz..b2.freqHz) {
-                val logF1 = ln(b1.freqHz.toDouble())
-                val logF2 = ln(b2.freqHz.toDouble())
-                val logTarget = ln(targetFreqHz.toDouble())
-                val t = ((logTarget - logF1) / (logF2 - logF1)).toFloat().coerceIn(0f, 1f)
-                return b1.gainDb + t * (b2.gainDb - b1.gainDb)
-            }
-        }
-        return bands.last().gainDb
+        return DspCurveCalculator.interpolateGainAtFreq(targetFreqHz, bands)
     }
 
     @Synchronized
     fun setBassBoost(percent: Int) {
         bassBoostPercent = percent.coerceIn(0, 100)
         val strength = (bassBoostPercent * 10).toShort()
-        try {
-            bassBoost?.let {
-                if (it.strengthSupported) {
-                    it.setStrength(strength)
-                }
-            }
-        } catch (e: Throwable) {
-            Log.e(TAG, "Error setting global bass boost: ${e.message}")
-        }
 
-        activeSessions.values.forEach { s ->
+        if (isUsingGlobalDp()) {
+            // Apply Bass Boost smoothly via DynamicsProcessing low-shelf so TikTok/YouTube always respond
+            globalDpEngine?.applyState(
+                bands = currentBands,
+                masterGainDb = masterGainDb,
+                preampDb = preampDb,
+                bassBoostPercent = bassBoostPercent,
+                enabled = isEnabled
+            )
+        } else {
             try {
-                s.bassBoost?.let {
+                bassBoost?.let {
                     if (it.strengthSupported) {
                         it.setStrength(strength)
                     }
                 }
-            } catch (_: Throwable) {}
+            } catch (e: Throwable) {
+                Log.e(TAG, "Error setting global bass boost: ${e.message}")
+            }
+        }
+
+        activeSessions.values.forEach { s ->
+            val dp = s.dpEngine
+            if (dp != null && dp.hasControl()) {
+                dp.applyState(
+                    bands = currentBands,
+                    masterGainDb = masterGainDb,
+                    preampDb = preampDb,
+                    bassBoostPercent = bassBoostPercent,
+                    enabled = isEnabled
+                )
+            } else {
+                try {
+                    s.bassBoost?.let {
+                        if (it.strengthSupported) {
+                            it.setStrength(strength)
+                        }
+                    }
+                } catch (_: Throwable) {}
+            }
         }
     }
 
@@ -315,14 +646,63 @@ class AudioEffectManager private constructor(private val context: Context) {
     @Synchronized
     fun setMasterGain(gainDb: Float) {
         masterGainDb = gainDb.coerceIn(-24f, 20f)
-        applyBands(currentBands)
-        updateLoudnessBoost()
+        if (isUsingGlobalDp()) {
+            globalDpEngine?.applyState(
+                bands = currentBands,
+                masterGainDb = masterGainDb,
+                preampDb = preampDb,
+                bassBoostPercent = bassBoostPercent,
+                enabled = isEnabled
+            )
+        } else {
+            applyBandsToEqualizer(globalEqualizer, currentBands)
+            applyLoudnessToEnhancer(loudnessEnhancer)
+        }
+        activeSessions.values.forEach { s ->
+            val dp = s.dpEngine
+            if (dp != null && dp.hasControl()) {
+                dp.applyState(
+                    bands = currentBands,
+                    masterGainDb = masterGainDb,
+                    preampDb = preampDb,
+                    bassBoostPercent = bassBoostPercent,
+                    enabled = isEnabled
+                )
+            } else {
+                applyBandsToEqualizer(s.equalizer, currentBands)
+                applyLoudnessToEnhancer(s.loudnessEnhancer)
+            }
+        }
     }
 
     @Synchronized
     fun setPreamp(preampDb: Float) {
         this.preampDb = preampDb.coerceIn(-12f, 12f)
-        updateLoudnessBoost()
+        if (isUsingGlobalDp()) {
+            globalDpEngine?.applyState(
+                bands = currentBands,
+                masterGainDb = masterGainDb,
+                preampDb = this.preampDb,
+                bassBoostPercent = bassBoostPercent,
+                enabled = isEnabled
+            )
+        } else {
+            applyLoudnessToEnhancer(loudnessEnhancer)
+        }
+        activeSessions.values.forEach { s ->
+            val dp = s.dpEngine
+            if (dp != null && dp.hasControl()) {
+                dp.applyState(
+                    bands = currentBands,
+                    masterGainDb = masterGainDb,
+                    preampDb = this.preampDb,
+                    bassBoostPercent = bassBoostPercent,
+                    enabled = isEnabled
+                )
+            } else {
+                applyLoudnessToEnhancer(s.loudnessEnhancer)
+            }
+        }
     }
 
     @Synchronized
@@ -346,86 +726,91 @@ class AudioEffectManager private constructor(private val context: Context) {
         }
     }
 
-    private fun updateLoudnessBoost() {
-        applyLoudnessToEnhancer(loudnessEnhancer)
-        activeSessions.values.forEach { s ->
-            applyLoudnessToEnhancer(s.loudnessEnhancer)
-        }
-    }
-
     /**
      * Attach full audio effect rack to a specific audio session broadcasted or requested
-     * by music players like Spotify, AIMP, Poweramp, YouTube Music.
+     * by music players like Spotify, AIMP, Poweramp, YouTube Music, or our built-in test tone.
      */
     @Synchronized
     fun attachAudioSession(sessionId: Int, packageName: String? = null) {
         if (sessionId < 0) return
         if (sessionId == 0) {
-            initEffects()
+            ensureGlobalEffectsHealthy()
             return
         }
 
         if (activeSessions.containsKey(sessionId)) {
-            // Already attached: sync current params
             activeSessions[sessionId]?.let { s ->
-                s.equalizer?.let { applyBandsToEqualizer(it, currentBands) }
-                s.bassBoost?.let { if (it.strengthSupported) it.setStrength((bassBoostPercent * 10).toShort()) }
-                s.virtualizer?.let { if (it.strengthSupported) it.setStrength((virtualizerPercent * 10).toShort()) }
-                applyLoudnessToEnhancer(s.loudnessEnhancer)
+                val dp = s.dpEngine
+                if (dp != null && dp.hasControl()) {
+                    dp.applyState(currentBands, masterGainDb, preampDb, bassBoostPercent, isEnabled)
+                } else {
+                    s.equalizer?.let { applyBandsToEqualizer(it, currentBands) }
+                    s.bassBoost?.let {
+                        try { if (it.strengthSupported) it.setStrength((bassBoostPercent * 10).toShort()) } catch (_: Throwable) {}
+                    }
+                    applyLoudnessToEnhancer(s.loudnessEnhancer)
+                }
+                s.virtualizer?.let {
+                    try { if (it.strengthSupported) it.setStrength((virtualizerPercent * 10).toShort()) } catch (_: Throwable) {}
+                }
             }
             return
         }
 
         try {
-            var eq: Equalizer? = null
-            try {
-                eq = Equalizer(10000, sessionId).apply {
-                    enabled = isEnabled
+            val dp: DynamicsProcessingEngine? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                DynamicsProcessingEngine.create(sessionId)?.also { engine ->
+                    engine.applyState(
+                        bands = currentBands,
+                        masterGainDb = masterGainDb,
+                        preampDb = preampDb,
+                        bassBoostPercent = bassBoostPercent,
+                        enabled = isEnabled
+                    )
                 }
-                if (currentBands.isNotEmpty()) {
+            } else {
+                null
+            }
+
+            var eq: Equalizer? = null
+            var bb: BassBoost? = null
+            var le: LoudnessEnhancer? = null
+
+            if (dp == null || !dp.hasControl()) {
+                eq = tryPriorities { p ->
+                    Equalizer(p, sessionId).apply { enabled = isEnabled }
+                }
+                if (eq != null && currentBands.isNotEmpty()) {
                     applyBandsToEqualizer(eq, currentBands)
                 }
-            } catch (e: Throwable) {
-                Log.w(TAG, "Equalizer init warning for session $sessionId: ${e.message}")
-            }
 
-            var bb: BassBoost? = null
-            try {
-                bb = BassBoost(10000, sessionId).apply {
-                    enabled = isEnabled
-                    if (strengthSupported) {
-                        setStrength((bassBoostPercent * 10).toShort())
+                bb = tryPriorities { p ->
+                    BassBoost(p, sessionId).apply {
+                        enabled = isEnabled
+                        if (strengthSupported) setStrength((bassBoostPercent * 10).toShort())
                     }
                 }
-            } catch (e: Throwable) {
-                Log.w(TAG, "BassBoost init warning for session $sessionId: ${e.message}")
-            }
 
-            var virt: Virtualizer? = null
-            try {
-                virt = Virtualizer(10000, sessionId).apply {
-                    enabled = isEnabled
-                    if (strengthSupported) {
-                        setStrength((virtualizerPercent * 10).toShort())
+                try {
+                    le = LoudnessEnhancer(sessionId).apply {
+                        enabled = isEnabled
+                        applyLoudnessToEnhancer(this)
                     }
+                } catch (e: Throwable) {
+                    Log.w(TAG, "LoudnessEnhancer init warning for session $sessionId: ${e.message}")
                 }
-            } catch (e: Throwable) {
-                Log.w(TAG, "Virtualizer init warning for session $sessionId: ${e.message}")
             }
 
-            var le: LoudnessEnhancer? = null
-            try {
-                le = LoudnessEnhancer(sessionId).apply {
+            val virt: Virtualizer? = tryPriorities { p ->
+                Virtualizer(p, sessionId).apply {
                     enabled = isEnabled
-                    applyLoudnessToEnhancer(this)
+                    if (strengthSupported) setStrength((virtualizerPercent * 10).toShort())
                 }
-            } catch (e: Throwable) {
-                Log.w(TAG, "LoudnessEnhancer init warning for session $sessionId: ${e.message}")
             }
 
-            activeSessions[sessionId] = SessionAudioEffects(sessionId, packageName, eq, bb, virt, le)
+            activeSessions[sessionId] = SessionAudioEffects(sessionId, packageName, dp, eq, bb, virt, le)
             updateAttachedAppsList()
-            Log.d(TAG, "Successfully attached full effect rack to session $sessionId ($packageName)")
+            Log.d(TAG, "Attached effect rack to session $sessionId ($packageName, dp=${dp != null})")
         } catch (e: Throwable) {
             Log.e(TAG, "Failed to attach session $sessionId: ${e.message}")
         }
@@ -440,12 +825,18 @@ class AudioEffectManager private constructor(private val context: Context) {
 
     private fun updateAttachedAppsList() {
         val list = mutableListOf("Система (Global)")
+        if (_isMediaPlaying.value && activeSessions.isEmpty()) {
+            list.add("YouTube / TikTok / Медиа")
+        }
         activeSessions.values.forEach { s ->
             val cleanName = when {
                 s.packageName?.contains("spotify", ignoreCase = true) == true -> "Spotify"
                 s.packageName?.contains("aimp", ignoreCase = true) == true -> "AIMP"
-                s.packageName?.contains("youtube", ignoreCase = true) == true -> "YouTube Music"
+                s.packageName?.contains("youtube", ignoreCase = true) == true -> "YouTube"
+                s.packageName?.contains("musically", ignoreCase = true) == true ||
+                    s.packageName?.contains("tiktok", ignoreCase = true) == true -> "TikTok"
                 s.packageName?.contains("poweramp", ignoreCase = true) == true -> "Poweramp"
+                s.packageName == context.packageName -> "Тест звука"
                 !s.packageName.isNullOrBlank() -> s.packageName.substringAfterLast('.').replaceFirstChar { it.uppercase() }
                 else -> "Аудиопоток #${s.sessionId}"
             }
@@ -457,28 +848,55 @@ class AudioEffectManager private constructor(private val context: Context) {
     }
 
     /**
-     * Broadcast to system and all music players to link with our equalizer
+     * Forcefully re-acquires the global audio engine (Session 0) with highest priority
+     * and reapplies the full curve to every active session.
+     * Useful when TikTok/YouTube or system Dolby Atmos steals audio focus/control.
      */
     @Synchronized
-    fun rebindAllSessions() {
+    fun rebindAllSessions(forceRecreateGlobal: Boolean = false) {
         try {
-            initEffects()
-            val intent = Intent(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION).apply {
-                putExtra(AudioEffect.EXTRA_AUDIO_SESSION, 0)
-                putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
+            if (forceRecreateGlobal) {
+                lastReacquireMs = System.currentTimeMillis()
+                initEffects(forceRecreate = true)
+            } else {
+                ensureGlobalEffectsHealthy()
+                syncGlobalState()
             }
-            context.sendBroadcast(intent)
-            applyBands(currentBands)
-            setBassBoost(bassBoostPercent)
-            setVirtualizer(virtualizerPercent)
-            updateLoudnessBoost()
+
+            activeSessions.values.forEach { s ->
+                val dp = s.dpEngine
+                if (dp != null && dp.hasControl()) {
+                    dp.applyState(currentBands, masterGainDb, preampDb, bassBoostPercent, isEnabled)
+                } else {
+                    s.equalizer?.let {
+                        applyBandsToEqualizer(it, currentBands)
+                        try { it.enabled = isEnabled } catch (_: Throwable) {}
+                    }
+                    s.bassBoost?.let {
+                        try {
+                            if (it.strengthSupported) it.setStrength((bassBoostPercent * 10).toShort())
+                            it.enabled = isEnabled
+                        } catch (_: Throwable) {}
+                    }
+                    s.loudnessEnhancer?.let {
+                        applyLoudnessToEnhancer(it)
+                        try { it.enabled = isEnabled } catch (_: Throwable) {}
+                    }
+                }
+                s.virtualizer?.let {
+                    try {
+                        if (it.strengthSupported) it.setStrength((virtualizerPercent * 10).toShort())
+                        it.enabled = isEnabled
+                    } catch (_: Throwable) {}
+                }
+            }
         } catch (e: Throwable) {
             Log.e(TAG, "Error rebinding sessions: ${e.message}")
         }
     }
 
     /**
-     * Built-in Real-Time Audio Tone / Sweep Generator for instant in-app listening.
+     * Built-in Real-Time Stereo Audio Tone / Sweep Generator for instant in-app listening.
      */
     @Synchronized
     fun startTestTone(mode: TestAudioMode, onStopCallback: () -> Unit = {}) {
@@ -496,7 +914,6 @@ class AudioEffectManager private constructor(private val context: Context) {
                     AudioFormat.CHANNEL_OUT_STEREO,
                     AudioFormat.ENCODING_PCM_16BIT
                 )
-                // Frame = 2 Short samples (Left + Right)
                 val bufferFrames = (minBufferSize / 4).coerceAtLeast(sampleRate / 4)
                 val totalShorts = bufferFrames * 2
 
@@ -521,13 +938,10 @@ class AudioEffectManager private constructor(private val context: Context) {
                 testAudioTrack = audioTrack
                 audioTrack.play()
 
-                // Also attach to this test audio track's session!
                 attachAudioSession(audioTrack.audioSessionId, context.packageName)
 
                 val buffer = ShortArray(totalShorts)
                 var phase = 0.0
-
-                // Pink noise circular delay buffer for 2nd speaker phase shift
                 val delayRing = ShortArray(512)
                 var delayIndex = 0
 
@@ -544,7 +958,6 @@ class AudioEffectManager private constructor(private val context: Context) {
                                 val currentPolarity = if (isPhaseInverted) -1.0 else 1.0
                                 val elapsedSec = ((System.currentTimeMillis() - startTime) % (durationSec * 1000)) / 1000.0
                                 val progress = (elapsedSec / durationSec).coerceIn(0.0, 1.0)
-                                // Log sweep from 20 Hz to 20,000 Hz
                                 val freq = 20.0 * Math.pow(1000.0, progress)
                                 val phaseIncrement = 2.0 * PI * freq / sampleRate
 
@@ -666,13 +1079,15 @@ class AudioEffectManager private constructor(private val context: Context) {
 
     fun release() {
         stopTestTone()
-        try {
-            globalEqualizer?.release()
-            bassBoost?.release()
-            virtualizer?.release()
-            loudnessEnhancer?.release()
-            activeSessions.values.forEach { it.release() }
-            activeSessions.clear()
-        } catch (_: Throwable) {}
+        if (playbackCallbackRegistered && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                audioPlaybackCallback?.let { am?.unregisterAudioPlaybackCallback(it) }
+            } catch (_: Throwable) {}
+            playbackCallbackRegistered = false
+        }
+        releaseGlobalEffects()
+        activeSessions.values.forEach { it.release() }
+        activeSessions.clear()
     }
 }

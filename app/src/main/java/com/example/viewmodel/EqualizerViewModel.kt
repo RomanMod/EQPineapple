@@ -46,7 +46,9 @@ data class EqualizerUiState(
     val isTestPlaying: Boolean = false,
     val phaseShiftDeg: Int = 0,
     val isPhaseInverted: Boolean = false,
-    val attachedApps: List<String> = listOf("Система (Global)")
+    val attachedApps: List<String> = listOf("Система (Global)"),
+    val activeEngineLabel: String = "",
+    val hasGlobalControl: Boolean = true
 ) {
     val allBands: List<EqBand>
         get() = if (mode == EqMode.ULTRA_40_BAND) bands40 else bands16
@@ -88,12 +90,26 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
         startEqualizerService()
         observeAttachedApps()
         observeEnabledState()
+        observeEngineStatus()
     }
 
     private fun observeAttachedApps() {
         viewModelScope.launch {
             audioManager.attachedApps.collect { apps ->
                 _uiState.update { it.copy(attachedApps = apps) }
+            }
+        }
+    }
+
+    private fun observeEngineStatus() {
+        viewModelScope.launch {
+            audioManager.activeEngineLabel.collect { label ->
+                _uiState.update { it.copy(activeEngineLabel = label) }
+            }
+        }
+        viewModelScope.launch {
+            audioManager.hasGlobalControl.collect { hasControl ->
+                _uiState.update { it.copy(hasGlobalControl = hasControl) }
             }
         }
     }
@@ -110,7 +126,7 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun rebindSessions() {
-        audioManager.rebindAllSessions()
+        audioManager.rebindAllSessions(forceRecreateGlobal = true)
     }
 
     private fun loadInitialState() {

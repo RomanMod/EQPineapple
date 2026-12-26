@@ -194,6 +194,8 @@ fun EqualizerMainScreen(viewModel: EqualizerViewModel) {
                         onNudgeMasterGain = { viewModel.nudgeMasterGain(it) },
                         onResetMasterGain = { viewModel.resetMasterGain() },
                         attachedApps = uiState.attachedApps,
+                        activeEngineLabel = uiState.activeEngineLabel,
+                        hasGlobalControl = uiState.hasGlobalControl,
                         onRebindSessions = { viewModel.rebindSessions() }
                     )
                 }

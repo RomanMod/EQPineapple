@@ -3,12 +3,13 @@ package com.example
 import com.example.model.BandCategory
 import com.example.model.create40Bands
 import com.example.model.createDefaultBands
+import com.example.service.DspCurveCalculator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Fast JVM unit tests for Pro EQ business logic, model structures, and algorithms.
+ * Fast JVM unit tests for EQPineapple business logic, model structures, and DSP algorithms.
  */
 class ExampleUnitTest {
 
@@ -37,5 +38,62 @@ class ExampleUnitTest {
     assertTrue(categories.contains(BandCategory.MID))
     assertTrue(categories.contains(BandCategory.TREBLE))
     assertTrue(categories.contains(BandCategory.ULTRA))
+  }
+
+  @Test
+  fun `verify DynamicsProcessing cutoff frequencies are safe and strictly ascending`() {
+    listOf(DspCurveCalculator.CUTOFF_FREQS_16, DspCurveCalculator.CUTOFF_FREQS_10).forEach { cutoffs ->
+      assertTrue(cutoffs.isNotEmpty())
+      assertTrue(cutoffs.first() >= DspCurveCalculator.MIN_SAFE_HZ)
+      assertTrue(cutoffs.last() <= DspCurveCalculator.MAX_SAFE_HZ)
+      for (i in 1 until cutoffs.size) {
+        assertTrue(
+          "Cutoff at index $i (${cutoffs[i]}) must exceed previous (${cutoffs[i - 1]})",
+          cutoffs[i] > cutoffs[i - 1]
+        )
+      }
+    }
+  }
+
+  @Test
+  fun `verify logarithmic interpolation endpoints and midpoint`() {
+    val bands = createDefaultBands().map { band ->
+      when {
+        band.freqHz <= 100f -> band.copy(gainDb = -6f)
+        band.freqHz >= 1000f -> band.copy(gainDb = 6f)
+        else -> band.copy(gainDb = 0f)
+      }
+    }
+    assertEquals(-6f, DspCurveCalculator.interpolateGainAtFreq(0.5f, bands), 0.001f)
+    assertEquals(6f, DspCurveCalculator.interpolateGainAtFreq(48000f, bands), 0.001f)
+
+    // Simple 2-band check: geometric midpoint of 100 Hz (0 dB) and 10000 Hz (10 dB) is 1000 Hz (5 dB)
+    val twoBands = listOf(
+      bands.first().copy(id = 0, freqHz = 100f, gainDb = 0f),
+      bands.last().copy(id = 1, freqHz = 10000f, gainDb = 10f)
+    )
+    assertEquals(5f, DspCurveCalculator.interpolateGainAtFreq(1000f, twoBands), 0.01f)
+  }
+
+  @Test
+  fun `verify bass boost low-shelf curve`() {
+    assertEquals(0f, DspCurveCalculator.calculateBassBoostShelfDb(40f, 0), 0.001f)
+    assertEquals(10f, DspCurveCalculator.calculateBassBoostShelfDb(40f, 100), 0.001f)
+    assertEquals(6.5f, DspCurveCalculator.calculateBassBoostShelfDb(125f, 100), 0.01f)
+    assertEquals(0f, DspCurveCalculator.calculateBassBoostShelfDb(300f, 100), 0.001f)
+    assertEquals(0f, DspCurveCalculator.calculateBassBoostShelfDb(2000f, 100), 0.001f)
+  }
+
+  @Test
+  fun `verify computeDpBandGains and computeTotalInputGainDb clamping`() {
+    val boosted = createDefaultBands().map { it.copy(gainDb = 15f) }
+    val gains = DspCurveCalculator.computeDpBandGains(DspCurveCalculator.CUTOFF_FREQS_16, boosted, 100)
+    assertEquals(16, gains.size)
+    gains.forEach { g ->
+      assertTrue("Gain $g should be clamped to [-20, 20]", g in -20f..20f)
+    }
+    assertEquals(20f, DspCurveCalculator.computeTotalInputGainDb(20f, 12f), 0.001f)
+    assertEquals(-24f, DspCurveCalculator.computeTotalInputGainDb(-24f, -12f), 0.001f)
+    assertEquals(3f, DspCurveCalculator.computeTotalInputGainDb(5f, -2f), 0.001f)
   }
 }

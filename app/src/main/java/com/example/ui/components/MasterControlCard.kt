@@ -1,5 +1,8 @@
 package com.example.ui.components
 
+import android.content.Intent
+import android.media.audiofx.AudioEffect
+import android.provider.Settings
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -7,10 +10,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,8 +26,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VolumeDown
 import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -58,6 +66,7 @@ import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.TextTertiary
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MasterControlCard(
     isEnabled: Boolean,
@@ -67,6 +76,8 @@ fun MasterControlCard(
     onNudgeMasterGain: (Float) -> Unit,
     onResetMasterGain: () -> Unit,
     attachedApps: List<String> = emptyList(),
+    activeEngineLabel: String = "",
+    hasGlobalControl: Boolean = true,
     onRebindSessions: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -393,15 +404,20 @@ fun MasterControlCard(
             }
         }
 
-        // 3. Audio Routing & Stream Interception Status (Spotify, AIMP, YouTube, System)
-        var showHelpTips by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+        // 3. Audio Routing & Stream Interception Status (TikTok, YouTube, Spotify, AIMP, System)
+        var showHelpTips by remember { mutableStateOf(false) }
+        val context = LocalContext.current
 
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
                 .background(StudioBackground)
-                .border(1.dp, StudioCardBorder, RoundedCornerShape(12.dp))
+                .border(
+                    1.dp,
+                    if (!hasGlobalControl && isEnabled) StudioAmber.copy(alpha = 0.7f) else StudioCardBorder,
+                    RoundedCornerShape(12.dp)
+                )
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -411,14 +427,20 @@ fun MasterControlCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
-                    modifier = Modifier.weight(1f, fill = false),
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .padding(end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Default.GraphicEq,
+                        imageVector = if (!hasGlobalControl && isEnabled) Icons.Default.Warning else Icons.Default.GraphicEq,
                         contentDescription = null,
-                        tint = if (isEnabled) StudioGreen else TextDisabled,
+                        tint = when {
+                            !isEnabled -> TextDisabled
+                            !hasGlobalControl -> StudioAmber
+                            else -> StudioGreen
+                        },
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
@@ -439,14 +461,17 @@ fun MasterControlCard(
                             .clip(RoundedCornerShape(6.dp))
                             .background(StudioSurfaceVariant)
                             .clickable { showHelpTips = !showHelpTips }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
+                            .testTag("audio_routing_tips_button"),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (showHelpTips) "Скрыть" else "Spotify / AIMP",
+                            text = if (showHelpTips) "Скрыть" else "Подсказка",
                             color = NeonCyan,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
 
@@ -455,12 +480,13 @@ fun MasterControlCard(
                             .clip(RoundedCornerShape(6.dp))
                             .background(StudioSurfaceVariant)
                             .clickable { onRebindSessions() }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
+                            .testTag("rebind_audio_sessions_button"),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
-                            contentDescription = "Обновить связь с плеерами",
+                            contentDescription = "Переподключить глобальный эквалайзер",
                             tint = TextPrimary,
                             modifier = Modifier.size(14.dp)
                         )
@@ -468,19 +494,62 @@ fun MasterControlCard(
                 }
             }
 
-            // Stream Chips (e.g. 🟢 Spotify, 🟢 AIMP, 🟢 Система)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                val activeStreams = if (attachedApps.isEmpty()) listOf("Система (Global)") else attachedApps
-                activeStreams.forEach { appName ->
-                    val isSpecial = appName.contains("Spotify", ignoreCase = true) || appName.contains("AIMP", ignoreCase = true)
+            // Engine Status Badge Row (e.g. DynamicsProcessing 16-пол.)
+            if (activeEngineLabel.isNotBlank()) {
+                val engineTint = when {
+                    !isEnabled -> TextDisabled
+                    !hasGlobalControl -> StudioAmber
+                    else -> NeonCyan
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Движок:",
+                        color = TextTertiary,
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .background(if (isSpecial) StudioGreen.copy(alpha = 0.2f) else StudioSurfaceVariant)
-                            .border(1.dp, if (isSpecial) StudioGreen else StudioCardBorder, RoundedCornerShape(6.dp))
+                            .background(engineTint.copy(alpha = 0.14f))
+                            .border(1.dp, engineTint.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                            .testTag("active_engine_badge")
+                    ) {
+                        Text(
+                            text = activeEngineLabel,
+                            color = engineTint,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+
+            // Stream Chips (FlowRow prevents vertical wrapping of long labels on narrow screens)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val activeStreams = if (attachedApps.isEmpty()) listOf("Система (Global)") else attachedApps
+                activeStreams.forEach { appName ->
+                    val isHighlighted = appName.contains("Spotify", ignoreCase = true) ||
+                        appName.contains("AIMP", ignoreCase = true) ||
+                        appName.contains("YouTube", ignoreCase = true) ||
+                        appName.contains("TikTok", ignoreCase = true)
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (isHighlighted) StudioGreen.copy(alpha = 0.18f) else StudioSurfaceVariant)
+                            .border(1.dp, if (isHighlighted) StudioGreen.copy(alpha = 0.8f) else StudioCardBorder, RoundedCornerShape(6.dp))
                             .padding(horizontal = 8.dp, vertical = 4.dp)
                     ) {
                         Row(
@@ -494,9 +563,93 @@ fun MasterControlCard(
                             )
                             Text(
                                 text = appName,
-                                color = if (isSpecial) StudioGreen else TextSecondary,
+                                color = if (isHighlighted && isEnabled) StudioGreen else TextSecondary,
                                 fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Conflict Warning when OEM enhancer (Dolby Atmos / SoundAlive / Mi Sound) stole session 0 control
+            if (!hasGlobalControl) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(StudioAmber.copy(alpha = 0.12f))
+                        .border(1.dp, StudioAmber.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                        .padding(10.dp)
+                        .testTag("audio_control_conflict_banner"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Встроенный эквалайзер телефона (например, Dolby Atmos, SoundAlive или Mi Sound) перехватил управление звуком. Отключите его в настройках звука и нажмите «Переподключить».",
+                        color = StudioAmber,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(StudioSurfaceHighlight)
+                                .border(1.dp, StudioAmber.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                                .clickable {
+                                    openSystemSoundSettings(context)
+                                }
+                                .padding(horizontal = 8.dp)
+                                .testTag("open_sound_settings_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Tune,
+                                    contentDescription = null,
+                                    tint = StudioAmber,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Настройки звука",
+                                    color = StudioAmber,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(StudioSurfaceHighlight)
+                                .border(1.dp, NeonCyan.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                                .clickable { onRebindSessions() }
+                                .padding(horizontal = 8.dp)
+                                .testTag("retry_rebind_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Переподключить",
+                                color = NeonCyan,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -504,7 +657,6 @@ fun MasterControlCard(
             }
 
             if (showHelpTips) {
-                val context = LocalContext.current
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -514,17 +666,22 @@ fun MasterControlCard(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "• Spotify: Настройки ➜ Качество звучания ➜ Эквалайзер (выбрать наш EQPineapple)",
+                        text = "• TikTok / YouTube / Браузеры / Игры: обрабатываются через глобальный движок DynamicsProcessing (Session 0) — сразу после запуска видео.",
                         color = TextSecondary,
                         fontSize = 11.sp
                     )
                     Text(
-                        text = "• AIMP: Меню (☰) ➜ Звуковые эффекты ➜ Эквалайзер ➜ Системный эквалайзер",
+                        text = "• Если звук не меняется: отключите встроенные улучшайзеры (Dolby Atmos, SoundAlive, Mi Sound / Dirac) в настройках звука телефона и нажмите значок обновления ↻ выше.",
                         color = TextSecondary,
                         fontSize = 11.sp
                     )
                     Text(
-                        text = "• YouTube / Браузеры / Игры: перехватываются автоматически через глобальный тракт (Session 0)",
+                        text = "• Spotify: Настройки ➜ Качество звучания ➜ Эквалайзер (выбрать EQPineapple).",
+                        color = TextSecondary,
+                        fontSize = 11.sp
+                    )
+                    Text(
+                        text = "• AIMP: Меню (☰) ➜ Звуковые эффекты ➜ Эквалайзер ➜ Системный эквалайзер.",
                         color = TextSecondary,
                         fontSize = 11.sp
                     )
@@ -536,6 +693,7 @@ fun MasterControlCard(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(StudioSurfaceHighlight)
                                 .border(1.dp, StudioGreen.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
@@ -545,15 +703,23 @@ fun MasterControlCard(
                                         if (intent != null) context.startActivity(intent)
                                     } catch (_: Throwable) {}
                                 }
-                                .padding(vertical = 6.dp),
+                                .padding(horizontal = 6.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("Открыть Spotify", color = StudioGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "Spotify",
+                                color = StudioGreen,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
 
                         Box(
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(StudioSurfaceHighlight)
                                 .border(1.dp, NeonCyan.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
@@ -563,16 +729,64 @@ fun MasterControlCard(
                                         if (intent != null) context.startActivity(intent)
                                     } catch (_: Throwable) {}
                                 }
-                                .padding(vertical = 6.dp),
+                                .padding(horizontal = 6.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("Открыть AIMP", color = NeonCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "AIMP",
+                                color = NeonCyan,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(StudioSurfaceHighlight)
+                                .border(1.dp, StudioAmber.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
+                                .clickable {
+                                    openSystemSoundSettings(context)
+                                }
+                                .padding(horizontal = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Звук",
+                                color = StudioAmber,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
                     }
                 }
             }
         }
     }
+}
+
+private fun openSystemSoundSettings(context: android.content.Context) {
+    try {
+        val effectPanel = Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (effectPanel.resolveActivity(context.packageManager) != null) {
+            context.startActivity(effectPanel)
+            return
+        }
+    } catch (_: Throwable) {}
+    try {
+        val soundSettings = Intent(Settings.ACTION_SOUND_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(soundSettings)
+    } catch (_: Throwable) {}
 }
 
 @Composable

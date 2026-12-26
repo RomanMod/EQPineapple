@@ -124,8 +124,10 @@ class EqualizerService : Service() {
             combine(
                 audioManager.enabledFlow,
                 audioManager.statusInfo,
-                audioManager.attachedApps
-            ) { _, _, _ -> Unit }.collect {
+                audioManager.attachedApps,
+                audioManager.activeEngineLabel,
+                audioManager.hasGlobalControl
+            ) { _, _, _, _, _ -> Unit }.collect {
                 updateNotification()
                 EqualizerTileService.requestTileUpdate(applicationContext)
             }
@@ -144,6 +146,8 @@ class EqualizerService : Service() {
         val preamp = repository.loadPreamp()
         val bassBoost = repository.loadBassBoost()
         val virtualizer = repository.loadVirtualizer()
+        val phaseShift = repository.loadPhaseShiftDeg()
+        val phaseInverted = repository.loadPhaseInverted()
         val modeShort = when (mode) {
             EqMode.SIMPLE_3_BAND -> "3 пол."
             EqMode.PRO_16_BAND -> "16 пол."
@@ -156,6 +160,8 @@ class EqualizerService : Service() {
         audioManager.setVirtualizer(virtualizer)
         audioManager.setPreamp(preamp)
         audioManager.setMasterGain(masterGain)
+        audioManager.setPhaseShift(phaseShift)
+        audioManager.setPhaseInvert(phaseInverted)
         audioManager.updateShadeStatus(
             presetName = presetName,
             masterGainDb = masterGain,
@@ -276,6 +282,9 @@ class EqualizerService : Service() {
             "Обработка звука приостановлена • Нажмите «Включить»"
         }
 
+        val engineLabel = audioManager.activeEngineLabel.value
+        val hasControl = audioManager.hasGlobalControl.value
+
         val expandedText = if (isEnabled) {
             buildString {
                 append("Статус: Активен (обработка включена)\n")
@@ -283,6 +292,10 @@ class EqualizerService : Service() {
                 append("Усиление: ${formatDb(status.masterGainDb)} | Preamp: ${formatDb(status.preampDb)}\n")
                 if (status.bassBoostPercent > 0 || status.virtualizerPercent > 0) {
                     append("Бас: ${status.bassBoostPercent}% | 3D Surround: ${status.virtualizerPercent}%\n")
+                }
+                if (engineLabel.isNotBlank()) {
+                    val controlNote = if (hasControl) "" else " (конфликт приоритета)"
+                    append("Движок: $engineLabel$controlNote\n")
                 }
                 append("Поток: $appsSummary")
             }

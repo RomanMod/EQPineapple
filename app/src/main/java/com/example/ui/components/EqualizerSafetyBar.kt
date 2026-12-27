@@ -49,6 +49,7 @@ fun EqualizerSafetyBar(
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onToggleLock: () -> Unit,
+    embedded: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val barBorderColor by animateColorAsState(
@@ -64,13 +65,19 @@ fun EqualizerSafetyBar(
         label = "lockTint"
     )
 
+    val containerBg = if (embedded) com.example.ui.theme.StudioBackground else StudioSurface
+    val cornerRadius = if (embedded) 10.dp else 12.dp
+    val hPad = if (embedded) 6.dp else 10.dp
+    val vPad = if (embedded) 4.dp else 6.dp
+    val pillMinHeight = if (embedded) 36.dp else 42.dp
+
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(StudioSurface)
-            .border(1.dp, barBorderColor, RoundedCornerShape(12.dp))
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(cornerRadius))
+            .background(containerBg)
+            .border(1.dp, barBorderColor, RoundedCornerShape(cornerRadius))
+            .padding(horizontal = hPad, vertical = vPad)
             .testTag("equalizer_safety_bar"),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
@@ -84,6 +91,7 @@ fun EqualizerSafetyBar(
                 label = "Назад",
                 icon = Icons.AutoMirrored.Filled.Undo,
                 enabled = canUndo,
+                minHeight = pillMinHeight,
                 onClick = onUndo,
                 testTag = "undo_eq_button"
             )
@@ -91,6 +99,7 @@ fun EqualizerSafetyBar(
                 label = "Вперёд",
                 icon = Icons.AutoMirrored.Filled.Redo,
                 enabled = canRedo,
+                minHeight = pillMinHeight,
                 onClick = onRedo,
                 testTag = "redo_eq_button"
             )
@@ -99,33 +108,33 @@ fun EqualizerSafetyBar(
         // Lock Toggle Pill
         Box(
             modifier = Modifier
-                .heightIn(min = 42.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .heightIn(min = pillMinHeight)
+                .clip(RoundedCornerShape(9.dp))
                 .background(lockBgColor)
                 .border(
                     width = 1.dp,
                     color = if (isLocked) StudioAmber else StudioCardBorder,
-                    shape = RoundedCornerShape(10.dp)
+                    shape = RoundedCornerShape(9.dp)
                 )
                 .clickable { onToggleLock() }
-                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .padding(horizontal = if (embedded) 10.dp else 12.dp, vertical = 6.dp)
                 .testTag("toggle_controls_lock_button"),
             contentAlignment = Alignment.Center
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Icon(
                     imageVector = if (isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
                     contentDescription = if (isLocked) "Разблокировать ползунки" else "Заблокировать ползунки от случайных касаний",
                     tint = lockTint,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(15.dp)
                 )
                 Text(
-                    text = if (isLocked) "Заблокировано" else "Замок",
+                    text = if (isLocked) "Заперто" else "Замок",
                     color = lockTint,
-                    fontSize = 11.5.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     softWrap = false
@@ -140,21 +149,22 @@ private fun HistoryActionButton(
     label: String,
     icon: ImageVector,
     enabled: Boolean,
+    minHeight: androidx.compose.ui.unit.Dp,
     onClick: () -> Unit,
     testTag: String
 ) {
     Box(
         modifier = Modifier
-            .heightIn(min = 42.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .heightIn(min = minHeight)
+            .clip(RoundedCornerShape(9.dp))
             .background(if (enabled) NeonCyan.copy(alpha = 0.14f) else StudioSurfaceVariant)
             .border(
                 width = 1.dp,
                 color = if (enabled) NeonCyan.copy(alpha = 0.6f) else StudioCardBorder,
-                shape = RoundedCornerShape(10.dp)
+                shape = RoundedCornerShape(9.dp)
             )
             .clickable(enabled = enabled) { onClick() }
-            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .padding(horizontal = 9.dp, vertical = 6.dp)
             .testTag(testTag),
         contentAlignment = Alignment.Center
     ) {
@@ -166,7 +176,7 @@ private fun HistoryActionButton(
                 imageVector = icon,
                 contentDescription = label,
                 tint = if (enabled) NeonCyan else TextDisabled,
-                modifier = Modifier.size(16.dp)
+                modifier = Modifier.size(15.dp)
             )
             Text(
                 text = label,

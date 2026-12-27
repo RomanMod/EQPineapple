@@ -43,7 +43,6 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.EqMode
 import com.example.ui.components.BandSliderColumn
-import com.example.ui.components.EqualizerSafetyBar
 import com.example.ui.components.FrequencyRangeDialog
 import com.example.ui.components.FullScreenCurveEditorDialog
 import com.example.ui.components.HeaderBar
@@ -162,11 +161,16 @@ fun EqualizerMainScreen(viewModel: EqualizerViewModel) {
                     isPinned = uiState.isCurveMonitorPinned,
                     isCollapsed = uiState.isCurveMonitorCollapsed,
                     isLocked = uiState.isControlsLocked,
+                    canUndo = uiState.canUndo,
+                    canRedo = uiState.canRedo,
                     heightDp = uiState.curveMonitorHeightDp,
                     masterGainDb = uiState.masterGainDb,
                     onMasterGainChanged = { viewModel.setMasterGain(it) },
                     onNudgeMasterGain = { viewModel.nudgeMasterGain(it) },
                     onResetMasterGain = { viewModel.resetMasterGain() },
+                    onUndo = { viewModel.undo() },
+                    onRedo = { viewModel.redo() },
+                    onToggleLock = { viewModel.toggleControlsLocked() },
                     onTogglePin = { viewModel.toggleCurveMonitorPinned() },
                     onToggleCollapse = { viewModel.toggleCurveMonitorCollapsed() },
                     onHeightChanged = { viewModel.setCurveMonitorHeight(it) },
@@ -254,21 +258,7 @@ fun EqualizerMainScreen(viewModel: EqualizerViewModel) {
                     )
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
-
-                // Undo / Redo History & Controls Lock Bar (prevents accidental slider hits while scrolling)
-                Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                    EqualizerSafetyBar(
-                        canUndo = uiState.canUndo,
-                        canRedo = uiState.canRedo,
-                        isLocked = uiState.isControlsLocked,
-                        onUndo = { viewModel.undo() },
-                        onRedo = { viewModel.redo() },
-                        onToggleLock = { viewModel.toggleControlsLocked() }
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
                 // Equalizer Bands: 3-Band Simple, 16-Band Pro, or 40-Band Ultra
                 if (uiState.mode == EqMode.SIMPLE_3_BAND) {

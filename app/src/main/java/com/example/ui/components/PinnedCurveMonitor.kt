@@ -101,11 +101,16 @@ fun PinnedCurveMonitor(
     isPinned: Boolean = false,
     isCollapsed: Boolean = false,
     isLocked: Boolean = false,
+    canUndo: Boolean = false,
+    canRedo: Boolean = false,
     heightDp: Float = DEFAULT_MONITOR_HEIGHT_DP,
     masterGainDb: Float = 0f,
     onMasterGainChanged: ((Float) -> Unit)? = null,
     onNudgeMasterGain: ((Float) -> Unit)? = null,
     onResetMasterGain: (() -> Unit)? = null,
+    onUndo: (() -> Unit)? = null,
+    onRedo: (() -> Unit)? = null,
+    onToggleLock: (() -> Unit)? = null,
     onTogglePin: (() -> Unit)? = null,
     onToggleCollapse: (() -> Unit)? = null,
     onHeightChanged: ((Float) -> Unit)? = null,
@@ -122,6 +127,8 @@ fun PinnedCurveMonitor(
 
     val displayedHeightDp = if (isDraggingHandle) dragHeightDp else heightDp
     val isCompactHeight = displayedHeightDp < 84f
+
+    val showSafetyBar = onUndo != null || onRedo != null || onToggleLock != null
 
     Column(
         modifier = modifier
@@ -140,7 +147,7 @@ fun PinnedCurveMonitor(
                 bottom = if (isCollapsed) 10.dp else 4.dp
             )
             .testTag("pinned_curve_monitor"),
-        verticalArrangement = Arrangement.spacedBy(if (isCollapsed && onMasterGainChanged == null) 0.dp else 8.dp)
+        verticalArrangement = Arrangement.spacedBy(if (isCollapsed && onMasterGainChanged == null && !showSafetyBar) 0.dp else 7.dp)
     ) {
         // Top Toolbar: Status, Range Chip, Draw Button, Pin & Collapse Controls
         Row(
@@ -278,6 +285,19 @@ fun PinnedCurveMonitor(
                     }
                 }
             }
+        }
+
+        // Integrated Undo / Redo History & Controls Lock Bar (always accessible in pinned zone)
+        if (showSafetyBar) {
+            EqualizerSafetyBar(
+                canUndo = canUndo,
+                canRedo = canRedo,
+                isLocked = isLocked,
+                onUndo = { onUndo?.invoke() },
+                onRedo = { onRedo?.invoke() },
+                onToggleLock = { onToggleLock?.invoke() },
+                embedded = true
+            )
         }
 
         // Mini Master Volume Window (shown when curve monitor is collapsed)

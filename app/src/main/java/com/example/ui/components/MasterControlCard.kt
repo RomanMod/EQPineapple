@@ -462,7 +462,7 @@ fun MasterControlCard(
                         maxLines = 1
                     )
                     Text(
-                        text = "Мини-громкость и ВКЛ/ВЫКЛ над TikTok / YouTube",
+                        text = "Ползунок громкости и ±1 dB над TikTok / YouTube",
                         color = TextTertiary,
                         fontSize = 10.sp,
                         maxLines = 1

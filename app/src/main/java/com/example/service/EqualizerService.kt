@@ -125,13 +125,6 @@ class EqualizerService : Service() {
             onGainChanged = { db ->
                 audioManager.setMasterGain(db)
             },
-            onToggleEnabled = {
-                val next = !audioManager.isEnabled()
-                audioManager.setEnabled(next)
-                repository.saveIsEnabled(next)
-                updateNotification()
-                EqualizerTileService.requestTileUpdate(applicationContext)
-            },
             onCloseRequested = {
                 hideOverlayInternal()
             }

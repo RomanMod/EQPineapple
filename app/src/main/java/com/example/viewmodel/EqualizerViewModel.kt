@@ -51,7 +51,8 @@ data class EqualizerUiState(
     val hasGlobalControl: Boolean = true,
     val isCurveMonitorPinned: Boolean = false,
     val isCurveMonitorCollapsed: Boolean = false,
-    val curveMonitorHeightDp: Float = 130f
+    val curveMonitorHeightDp: Float = 130f,
+    val isOverlayEnabled: Boolean = false
 ) {
     val allBands: List<EqBand>
         get() = if (mode == EqMode.ULTRA_40_BAND) bands40 else bands16
@@ -94,6 +95,7 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
         observeAttachedApps()
         observeEnabledState()
         observeEngineStatus()
+        observeOverlayAndGain()
     }
 
     private fun observeAttachedApps() {
@@ -113,6 +115,24 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             audioManager.hasGlobalControl.collect { hasControl ->
                 _uiState.update { it.copy(hasGlobalControl = hasControl) }
+            }
+        }
+    }
+
+    private fun observeOverlayAndGain() {
+        viewModelScope.launch {
+            audioManager.masterGainFlow.collect { gainDb ->
+                if (_uiState.value.masterGainDb != gainDb) {
+                    _uiState.update { it.copy(masterGainDb = gainDb) }
+                    saveState()
+                }
+            }
+        }
+        viewModelScope.launch {
+            audioManager.overlayVisibleFlow.collect { visible ->
+                if (_uiState.value.isOverlayEnabled != visible) {
+                    _uiState.update { it.copy(isOverlayEnabled = visible) }
+                }
             }
         }
     }
@@ -154,6 +174,7 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
         val monitorPinned = repository.loadCurveMonitorPinned()
         val monitorCollapsed = repository.loadCurveMonitorCollapsed()
         val monitorHeightDp = repository.loadCurveMonitorHeightDp()
+        val overlayEnabled = repository.loadFloatingOverlayEnabled()
 
         _uiState.update {
             it.copy(
@@ -177,7 +198,8 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
                 isPhaseInverted = phaseInverted,
                 isCurveMonitorPinned = monitorPinned,
                 isCurveMonitorCollapsed = monitorCollapsed,
-                curveMonitorHeightDp = monitorHeightDp
+                curveMonitorHeightDp = monitorHeightDp,
+                isOverlayEnabled = overlayEnabled
             )
         }
 
@@ -261,6 +283,14 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
         val clamped = heightDp.coerceIn(56f, 240f)
         _uiState.update { it.copy(curveMonitorHeightDp = clamped, isCurveMonitorCollapsed = false) }
         repository.saveCurveMonitorHeightDp(clamped)
+    }
+
+    fun setOverlayEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(isOverlayEnabled = enabled) }
+        repository.saveFloatingOverlayEnabled(enabled)
+        try {
+            EqualizerService.setOverlayVisible(getApplication(), enabled)
+        } catch (_: Throwable) {}
     }
 
     /**

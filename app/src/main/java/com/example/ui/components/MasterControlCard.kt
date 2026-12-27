@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Tune
@@ -78,6 +79,8 @@ fun MasterControlCard(
     attachedApps: List<String> = emptyList(),
     activeEngineLabel: String = "",
     hasGlobalControl: Boolean = true,
+    isOverlayEnabled: Boolean = false,
+    onToggleOverlay: (Boolean) -> Unit = {},
     onRebindSessions: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -400,6 +403,77 @@ fun MasterControlCard(
                     isBoost = true,
                     onClick = { onNudgeMasterGain(+3f) },
                     testTag = "master_plus_3"
+                )
+            }
+        }
+
+        // 2b. Floating Mini Volume Window Over All Apps (SYSTEM_ALERT_WINDOW)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (isOverlayEnabled) NeonCyan.copy(alpha = 0.12f) else StudioBackground)
+                .border(
+                    width = 1.dp,
+                    color = if (isOverlayEnabled) NeonCyan.copy(alpha = 0.7f) else StudioCardBorder,
+                    shape = RoundedCornerShape(12.dp)
+                )
+                .clickable { onToggleOverlay(!isOverlayEnabled) }
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .testTag("floating_overlay_toggle_button"),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .padding(end = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PictureInPictureAlt,
+                    contentDescription = "Мини-окно громкости поверх приложений",
+                    tint = if (isOverlayEnabled) NeonCyan else TextSecondary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column {
+                    Text(
+                        text = "Окно поверх всех приложений",
+                        color = if (isOverlayEnabled) NeonCyan else TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = "Мини-громкость и ВКЛ/ВЫКЛ над TikTok / YouTube",
+                        color = TextTertiary,
+                        fontSize = 10.sp,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (isOverlayEnabled) NeonCyan.copy(alpha = 0.22f) else StudioSurfaceVariant)
+                    .border(
+                        width = 1.dp,
+                        color = if (isOverlayEnabled) NeonCyan else StudioCardBorder,
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (isOverlayEnabled) "ВКЛ" else "ВЫКЛ",
+                    color = if (isOverlayEnabled) NeonCyan else TextSecondary,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }

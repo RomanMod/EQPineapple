@@ -29,9 +29,14 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.VolumeDown
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -62,8 +67,10 @@ import androidx.compose.ui.unit.sp
 import com.example.model.EqBand
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.StudioBackground
 import com.example.ui.theme.StudioCardBorder
+import com.example.ui.theme.StudioRed
 import com.example.ui.theme.StudioSurface
 import com.example.ui.theme.StudioSurfaceHighlight
 import com.example.ui.theme.StudioSurfaceVariant
@@ -94,6 +101,10 @@ fun PinnedCurveMonitor(
     isPinned: Boolean = false,
     isCollapsed: Boolean = false,
     heightDp: Float = DEFAULT_MONITOR_HEIGHT_DP,
+    masterGainDb: Float = 0f,
+    onMasterGainChanged: ((Float) -> Unit)? = null,
+    onNudgeMasterGain: ((Float) -> Unit)? = null,
+    onResetMasterGain: (() -> Unit)? = null,
     onTogglePin: (() -> Unit)? = null,
     onToggleCollapse: (() -> Unit)? = null,
     onHeightChanged: ((Float) -> Unit)? = null,
@@ -128,7 +139,7 @@ fun PinnedCurveMonitor(
                 bottom = if (isCollapsed) 10.dp else 4.dp
             )
             .testTag("pinned_curve_monitor"),
-        verticalArrangement = Arrangement.spacedBy(if (isCollapsed) 0.dp else 8.dp)
+        verticalArrangement = Arrangement.spacedBy(if (isCollapsed && onMasterGainChanged == null) 0.dp else 8.dp)
     ) {
         // Top Toolbar: Status, Range Chip, Draw Button, Pin & Collapse Controls
         Row(
@@ -262,6 +273,155 @@ fun PinnedCurveMonitor(
                             contentDescription = if (isCollapsed) "Развернуть график" else "Свернуть график",
                             tint = TextSecondary,
                             modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Mini Master Volume Window (shown when curve monitor is collapsed)
+        AnimatedVisibility(
+            visible = isCollapsed && onMasterGainChanged != null,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut()
+        ) {
+            val accentColor = when {
+                !isEnabled -> TextDisabled
+                masterGainDb > 6f -> StudioRed
+                masterGainDb > 0f -> StudioAmber
+                else -> NeonCyan
+            }
+            val roundedGain = (masterGainDb * 10f).roundToInt() / 10f
+            val formattedGain = when {
+                roundedGain > 0f -> "+$roundedGain dB"
+                roundedGain == 0f || roundedGain == -0f -> "0 dB"
+                else -> "$roundedGain dB"
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(StudioBackground)
+                    .border(1.dp, accentColor.copy(alpha = if (isEnabled) 0.45f else 0.2f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .testTag("mini_master_volume_window"),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f, fill = false)
+                    ) {
+                        Icon(
+                            imageVector = if (masterGainDb >= 0f) Icons.Default.VolumeUp else Icons.Default.VolumeDown,
+                            contentDescription = "Общая громкость",
+                            tint = accentColor,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Общая громкость",
+                            color = if (isEnabled) TextPrimary else TextDisabled,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (isEnabled) accentColor.copy(alpha = 0.16f) else StudioSurfaceVariant)
+                            .border(
+                                width = 1.dp,
+                                color = if (isEnabled) accentColor.copy(alpha = 0.7f) else StudioCardBorder,
+                                shape = RoundedCornerShape(6.dp)
+                            )
+                            .clickable(enabled = isEnabled) { onResetMasterGain?.invoke() }
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                            .testTag("mini_master_gain_badge"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = formattedGain,
+                            color = accentColor,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(width = 36.dp, height = 32.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (isEnabled) StudioSurfaceVariant else StudioSurface)
+                            .border(1.dp, StudioCardBorder, RoundedCornerShape(8.dp))
+                            .clickable(enabled = isEnabled) { onNudgeMasterGain?.invoke(-1f) }
+                            .testTag("mini_master_minus_1"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "-1",
+                            color = if (isEnabled) NeonCyan else TextDisabled,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+
+                    Slider(
+                        value = masterGainDb,
+                        onValueChange = { raw ->
+                            val rounded = (raw * 10f).roundToInt() / 10f
+                            onMasterGainChanged?.invoke(rounded)
+                        },
+                        valueRange = -24f..20f,
+                        enabled = isEnabled,
+                        colors = SliderDefaults.colors(
+                            thumbColor = accentColor,
+                            activeTrackColor = if (isEnabled) accentColor else StudioSurfaceHighlight,
+                            inactiveTrackColor = StudioSurfaceVariant
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("mini_master_gain_slider")
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(width = 36.dp, height = 32.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (isEnabled) StudioSurfaceVariant else StudioSurface)
+                            .border(1.dp, StudioCardBorder, RoundedCornerShape(8.dp))
+                            .clickable(enabled = isEnabled) { onNudgeMasterGain?.invoke(1f) }
+                            .testTag("mini_master_plus_1"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "+1",
+                            color = if (isEnabled) StudioAmber else TextDisabled,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }

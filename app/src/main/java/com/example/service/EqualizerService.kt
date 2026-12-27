@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.BitmapFactory
 import android.media.audiofx.AudioEffect
 import android.os.Build
@@ -38,10 +39,26 @@ class EqualizerService : Service() {
         const val ACTION_STOP = "com.example.service.ACTION_STOP"
         const val ACTION_TOGGLE = "com.example.service.ACTION_TOGGLE"
         const val ACTION_REFRESH = "com.example.service.ACTION_REFRESH"
+        const val ACTION_SHOW_OVERLAY = "com.example.service.ACTION_SHOW_OVERLAY"
+        const val ACTION_HIDE_OVERLAY = "com.example.service.ACTION_HIDE_OVERLAY"
+        const val ACTION_TOGGLE_OVERLAY = "com.example.service.ACTION_TOGGLE_OVERLAY"
 
         fun start(context: Context) {
             val intent = Intent(context, EqualizerService::class.java).apply {
                 action = ACTION_START
+            }
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (_: Throwable) {}
+        }
+
+        fun setOverlayVisible(context: Context, visible: Boolean) {
+            val intent = Intent(context, EqualizerService::class.java).apply {
+                action = if (visible) ACTION_SHOW_OVERLAY else ACTION_HIDE_OVERLAY
             }
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -73,6 +90,7 @@ class EqualizerService : Service() {
 
     private lateinit var audioManager: AudioEffectManager
     private lateinit var repository: PresetRepository
+    private lateinit var floatingOverlay: FloatingVolumeOverlay
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     // Dynamic broadcast receiver with RECEIVER_EXPORTED - critical for Spotify, AIMP, Poweramp on Android 8-15
@@ -102,6 +120,22 @@ class EqualizerService : Service() {
         super.onCreate()
         audioManager = AudioEffectManager.getInstance(applicationContext)
         repository = PresetRepository(applicationContext)
+        floatingOverlay = FloatingVolumeOverlay(
+            context = applicationContext,
+            onGainChanged = { db ->
+                audioManager.setMasterGain(db)
+            },
+            onToggleEnabled = {
+                val next = !audioManager.isEnabled()
+                audioManager.setEnabled(next)
+                repository.saveIsEnabled(next)
+                updateNotification()
+                EqualizerTileService.requestTileUpdate(applicationContext)
+            },
+            onCloseRequested = {
+                hideOverlayInternal()
+            }
+        )
         createNotificationChannel()
         hydrateSavedAudioSettingsIfNeeded()
 
@@ -119,7 +153,7 @@ class EqualizerService : Service() {
             }
         } catch (_: Throwable) {}
 
-        // Automatically sync shade notification and QS Tile whenever EQ status changes anywhere
+        // Automatically sync shade notification, QS Tile, and floating overlay whenever state changes
         serviceScope.launch {
             combine(
                 audioManager.enabledFlow,
@@ -130,10 +164,39 @@ class EqualizerService : Service() {
             ) { _, _, _, _, _ -> Unit }.collect {
                 updateNotification()
                 EqualizerTileService.requestTileUpdate(applicationContext)
+                if (floatingOverlay.isShowing) {
+                    floatingOverlay.updateState(audioManager.getMasterGainDb(), audioManager.isEnabled())
+                }
+            }
+        }
+
+        serviceScope.launch {
+            audioManager.masterGainFlow.collect { gainDb ->
+                if (floatingOverlay.isShowing) {
+                    floatingOverlay.updateState(gainDb, audioManager.isEnabled())
+                }
             }
         }
 
         audioManager.rebindAllSessions()
+    }
+
+    private fun showOverlayInternal() {
+        if (!FloatingVolumeOverlay.canDrawOverlays(this)) {
+            audioManager.setOverlayVisibleState(false)
+            return
+        }
+        floatingOverlay.show(audioManager.getMasterGainDb(), audioManager.isEnabled())
+        repository.saveFloatingOverlayEnabled(floatingOverlay.isShowing)
+        audioManager.setOverlayVisibleState(floatingOverlay.isShowing)
+        updateNotification()
+    }
+
+    private fun hideOverlayInternal() {
+        floatingOverlay.hide()
+        repository.saveFloatingOverlayEnabled(false)
+        audioManager.setOverlayVisibleState(false)
+        updateNotification()
     }
 
     private fun hydrateSavedAudioSettingsIfNeeded() {
@@ -177,6 +240,7 @@ class EqualizerService : Service() {
 
         when (action) {
             ACTION_STOP -> {
+                hideOverlayInternal()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
@@ -188,31 +252,63 @@ class EqualizerService : Service() {
                 updateNotification()
                 EqualizerTileService.requestTileUpdate(applicationContext)
             }
+            ACTION_SHOW_OVERLAY -> {
+                ensureForegroundStarted()
+                showOverlayInternal()
+            }
+            ACTION_HIDE_OVERLAY -> {
+                hideOverlayInternal()
+            }
+            ACTION_TOGGLE_OVERLAY -> {
+                ensureForegroundStarted()
+                if (floatingOverlay.isShowing) {
+                    hideOverlayInternal()
+                } else {
+                    showOverlayInternal()
+                }
+            }
             ACTION_REFRESH -> {
                 updateNotification()
                 EqualizerTileService.requestTileUpdate(applicationContext)
             }
             ACTION_START -> {
-                val notification = buildNotification()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    startForeground(
-                        NOTIFICATION_ID,
-                        notification,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-                    )
-                } else {
-                    startForeground(NOTIFICATION_ID, notification)
-                }
+                ensureForegroundStarted()
                 audioManager.rebindAllSessions()
                 EqualizerTileService.requestTileUpdate(applicationContext)
+                if (repository.loadFloatingOverlayEnabled() && FloatingVolumeOverlay.canDrawOverlays(this)) {
+                    showOverlayInternal()
+                }
             }
         }
 
         return START_STICKY
     }
 
+    private fun ensureForegroundStarted() {
+        val notification = buildNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (::floatingOverlay.isInitialized && floatingOverlay.isShowing) {
+            floatingOverlay.onConfigurationChanged()
+        }
+    }
+
     override fun onDestroy() {
         super.onDestroy()
+        if (::floatingOverlay.isInitialized) {
+            floatingOverlay.hide()
+        }
         serviceScope.cancel()
         try {
             unregisterReceiver(dynamicAudioReceiver)
@@ -307,6 +403,19 @@ class EqualizerService : Service() {
             }
         }
 
+        val overlayIntent = Intent(this, EqualizerService::class.java).apply {
+            action = ACTION_TOGGLE_OVERLAY
+        }
+        val overlayPendingIntent = PendingIntent.getService(
+            this,
+            2,
+            overlayIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val isOverlayShowing = ::floatingOverlay.isInitialized && floatingOverlay.isShowing
+        val overlayActionLabel = if (isOverlayShowing) "Скрыть окно" else "Мини-окно"
+
         val toggleLabel = if (isEnabled) "Выключить" else "Включить"
         val largeIconBitmap = try {
             BitmapFactory.decodeResource(resources, R.drawable.eq_fruit_icon)
@@ -333,6 +442,15 @@ class EqualizerService : Service() {
                 toggleLabel,
                 togglePendingIntent
             )
+            .apply {
+                if (FloatingVolumeOverlay.canDrawOverlays(this@EqualizerService)) {
+                    addAction(
+                        R.drawable.ic_stat_equalizer,
+                        overlayActionLabel,
+                        overlayPendingIntent
+                    )
+                }
+            }
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
     }

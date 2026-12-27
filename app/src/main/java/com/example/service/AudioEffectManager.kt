@@ -108,6 +108,10 @@ class AudioEffectManager private constructor(private val context: Context) {
 
     private var currentBands: List<EqBand> = emptyList()
     private var masterGainDb: Float = 0f
+    private val _masterGainFlow = MutableStateFlow(0f)
+    val masterGainFlow: StateFlow<Float> = _masterGainFlow.asStateFlow()
+    private val _overlayVisibleFlow = MutableStateFlow(false)
+    val overlayVisibleFlow: StateFlow<Boolean> = _overlayVisibleFlow.asStateFlow()
     private var preampDb: Float = 0f
     private var bassBoostPercent: Int = 0
     private var virtualizerPercent: Int = 0
@@ -487,6 +491,12 @@ class AudioEffectManager private constructor(private val context: Context) {
 
     fun isEnabled(): Boolean = isEnabled
 
+    fun setOverlayVisibleState(visible: Boolean) {
+        _overlayVisibleFlow.value = visible
+    }
+
+    fun getMasterGainDb(): Float = masterGainDb
+
     fun updateShadeStatus(
         presetName: String,
         masterGainDb: Float,
@@ -645,7 +655,10 @@ class AudioEffectManager private constructor(private val context: Context) {
 
     @Synchronized
     fun setMasterGain(gainDb: Float) {
-        masterGainDb = gainDb.coerceIn(-24f, 20f)
+        val clamped = gainDb.coerceIn(-24f, 20f)
+        masterGainDb = clamped
+        _masterGainFlow.value = clamped
+        _statusInfo.value = _statusInfo.value.copy(masterGainDb = clamped)
         if (isUsingGlobalDp()) {
             globalDpEngine?.applyState(
                 bands = currentBands,

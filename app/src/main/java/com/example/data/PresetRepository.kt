@@ -208,4 +208,10 @@ class PresetRepository(context: Context) {
     }
 
     fun loadCurveMonitorHeightDp(): Float = prefs.getFloat("curve_monitor_height_dp", 130f).coerceIn(56f, 240f)
+
+    fun saveFloatingOverlayEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("floating_overlay_enabled", enabled).apply()
+    }
+
+    fun loadFloatingOverlayEnabled(): Boolean = prefs.getBoolean("floating_overlay_enabled", false)
 }

@@ -1,9 +1,13 @@
 package com.example
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.audiofx.AudioEffect
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -49,9 +53,8 @@ import com.example.ui.components.PresetSelectorSheet
 import com.example.ui.components.SavePresetDialog
 import com.example.ui.components.SimpleThreeBandView
 import com.example.ui.components.StudioEffectsRack
-import android.content.Intent
-import android.media.audiofx.AudioEffect
 import com.example.service.AudioEffectManager
+import com.example.service.FloatingVolumeOverlay
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.theme.StudioBackground
 import com.example.viewmodel.EqualizerViewModel
@@ -125,6 +128,15 @@ fun EqualizerMainScreen(viewModel: EqualizerViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val verticalScrollState = rememberScrollState()
     val bandsHorizontalScrollState = rememberScrollState()
+    val context = LocalContext.current
+
+    val overlayPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        if (FloatingVolumeOverlay.canDrawOverlays(context)) {
+            viewModel.setOverlayEnabled(true)
+        }
+    }
 
     Scaffold(
         modifier = Modifier
@@ -149,6 +161,10 @@ fun EqualizerMainScreen(viewModel: EqualizerViewModel) {
                     isPinned = uiState.isCurveMonitorPinned,
                     isCollapsed = uiState.isCurveMonitorCollapsed,
                     heightDp = uiState.curveMonitorHeightDp,
+                    masterGainDb = uiState.masterGainDb,
+                    onMasterGainChanged = { viewModel.setMasterGain(it) },
+                    onNudgeMasterGain = { viewModel.nudgeMasterGain(it) },
+                    onResetMasterGain = { viewModel.resetMasterGain() },
                     onTogglePin = { viewModel.toggleCurveMonitorPinned() },
                     onToggleCollapse = { viewModel.toggleCurveMonitorCollapsed() },
                     onHeightChanged = { viewModel.setCurveMonitorHeight(it) },
@@ -212,6 +228,24 @@ fun EqualizerMainScreen(viewModel: EqualizerViewModel) {
                         attachedApps = uiState.attachedApps,
                         activeEngineLabel = uiState.activeEngineLabel,
                         hasGlobalControl = uiState.hasGlobalControl,
+                        isOverlayEnabled = uiState.isOverlayEnabled,
+                        onToggleOverlay = { enable ->
+                            if (enable && !FloatingVolumeOverlay.canDrawOverlays(context)) {
+                                try {
+                                    val intent = Intent(
+                                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                        Uri.parse("package:${context.packageName}")
+                                    )
+                                    overlayPermissionLauncher.launch(intent)
+                                } catch (_: Throwable) {
+                                    try {
+                                        overlayPermissionLauncher.launch(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION))
+                                    } catch (_: Throwable) {}
+                                }
+                            } else {
+                                viewModel.setOverlayEnabled(enable)
+                            }
+                        },
                         onRebindSessions = { viewModel.rebindSessions() }
                     )
                 }

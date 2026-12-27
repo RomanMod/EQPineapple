@@ -2,6 +2,8 @@ name: Build APK & Publish Release
 
 on:
   push:
+    branches:
+      - '**'
     tags-ignore:
       - 'latest'
   workflow_dispatch:

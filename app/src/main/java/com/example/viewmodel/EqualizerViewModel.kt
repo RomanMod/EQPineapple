@@ -48,7 +48,10 @@ data class EqualizerUiState(
     val isPhaseInverted: Boolean = false,
     val attachedApps: List<String> = listOf("Система (Global)"),
     val activeEngineLabel: String = "",
-    val hasGlobalControl: Boolean = true
+    val hasGlobalControl: Boolean = true,
+    val isCurveMonitorPinned: Boolean = false,
+    val isCurveMonitorCollapsed: Boolean = false,
+    val curveMonitorHeightDp: Float = 130f
 ) {
     val allBands: List<EqBand>
         get() = if (mode == EqMode.ULTRA_40_BAND) bands40 else bands16
@@ -148,6 +151,9 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
         val maxFreq = repository.loadMaxFreqHz()
         val phaseShift = repository.loadPhaseShiftDeg()
         val phaseInverted = repository.loadPhaseInverted()
+        val monitorPinned = repository.loadCurveMonitorPinned()
+        val monitorCollapsed = repository.loadCurveMonitorCollapsed()
+        val monitorHeightDp = repository.loadCurveMonitorHeightDp()
 
         _uiState.update {
             it.copy(
@@ -168,7 +174,10 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
                 minFreqHz = minFreq,
                 maxFreqHz = maxFreq,
                 phaseShiftDeg = phaseShift,
-                isPhaseInverted = phaseInverted
+                isPhaseInverted = phaseInverted,
+                isCurveMonitorPinned = monitorPinned,
+                isCurveMonitorCollapsed = monitorCollapsed,
+                curveMonitorHeightDp = monitorHeightDp
             )
         }
 
@@ -234,6 +243,24 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun closeFullScreenCurveEditor() {
         _uiState.update { it.copy(isFullScreenCurveEditorOpen = false) }
+    }
+
+    fun toggleCurveMonitorPinned() {
+        val next = !_uiState.value.isCurveMonitorPinned
+        _uiState.update { it.copy(isCurveMonitorPinned = next) }
+        repository.saveCurveMonitorPinned(next)
+    }
+
+    fun toggleCurveMonitorCollapsed() {
+        val next = !_uiState.value.isCurveMonitorCollapsed
+        _uiState.update { it.copy(isCurveMonitorCollapsed = next) }
+        repository.saveCurveMonitorCollapsed(next)
+    }
+
+    fun setCurveMonitorHeight(heightDp: Float) {
+        val clamped = heightDp.coerceIn(56f, 240f)
+        _uiState.update { it.copy(curveMonitorHeightDp = clamped, isCurveMonitorCollapsed = false) }
+        repository.saveCurveMonitorHeightDp(clamped)
     }
 
     /**

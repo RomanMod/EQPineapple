@@ -133,13 +133,7 @@ fun EqualizerMainScreen(viewModel: EqualizerViewModel) {
         containerColor = StudioBackground,
         contentWindowInsets = WindowInsets(0, 0, 0, 0)
     ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .windowInsetsPadding(WindowInsets.statusBars)
-        ) {
-            // 1. PINNED AT THE VERY TOP: EQUALIZER FREQUENCY RESPONSE GRAPH (Exactly as in screenshot)
+        val curveMonitorSlot: @Composable () -> Unit = {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -152,12 +146,30 @@ fun EqualizerMainScreen(viewModel: EqualizerViewModel) {
                     minFreqHz = uiState.minFreqHz,
                     maxFreqHz = uiState.maxFreqHz,
                     rangeLabel = uiState.rangeLabel,
+                    isPinned = uiState.isCurveMonitorPinned,
+                    isCollapsed = uiState.isCurveMonitorCollapsed,
+                    heightDp = uiState.curveMonitorHeightDp,
+                    onTogglePin = { viewModel.toggleCurveMonitorPinned() },
+                    onToggleCollapse = { viewModel.toggleCurveMonitorCollapsed() },
+                    onHeightChanged = { viewModel.setCurveMonitorHeight(it) },
                     onOpenRangeSelector = { viewModel.openRangeSelector() },
                     onOpenFullScreenEditor = { viewModel.openFullScreenCurveEditor() }
                 )
             }
+        }
 
-            // 2. SCROLLABLE LOWER CONTENT (Everything below the red line in screenshot)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .windowInsetsPadding(WindowInsets.statusBars)
+        ) {
+            // 1. Optional PINNED monitor (only stays fixed when user turns Pin ON)
+            if (uiState.isCurveMonitorPinned) {
+                curveMonitorSlot()
+            }
+
+            // 2. SCROLLABLE CONTENT (Monitor scrolls along with everything when unpinned)
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -165,6 +177,10 @@ fun EqualizerMainScreen(viewModel: EqualizerViewModel) {
                     .windowInsetsPadding(WindowInsets.navigationBars)
                     .padding(bottom = 24.dp)
             ) {
+                if (!uiState.isCurveMonitorPinned) {
+                    curveMonitorSlot()
+                }
+
                 Spacer(modifier = Modifier.height(4.dp))
 
                 // HeaderBar: PRO EQUALIZER, 3/16/40 bands tabs, Preset picker, Flat reset, Range selector

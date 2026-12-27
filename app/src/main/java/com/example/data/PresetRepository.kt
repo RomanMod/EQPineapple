@@ -190,4 +190,22 @@ class PresetRepository(context: Context) {
 
     fun loadPhaseShiftDeg(): Int = prefs.getInt("phase_shift_deg", 0)
     fun loadPhaseInverted(): Boolean = prefs.getBoolean("phase_inverted", false)
+
+    fun saveCurveMonitorPinned(pinned: Boolean) {
+        prefs.edit().putBoolean("curve_monitor_pinned", pinned).apply()
+    }
+
+    fun loadCurveMonitorPinned(): Boolean = prefs.getBoolean("curve_monitor_pinned", false)
+
+    fun saveCurveMonitorCollapsed(collapsed: Boolean) {
+        prefs.edit().putBoolean("curve_monitor_collapsed", collapsed).apply()
+    }
+
+    fun loadCurveMonitorCollapsed(): Boolean = prefs.getBoolean("curve_monitor_collapsed", false)
+
+    fun saveCurveMonitorHeightDp(heightDp: Float) {
+        prefs.edit().putFloat("curve_monitor_height_dp", heightDp.coerceIn(56f, 240f)).apply()
+    }
+
+    fun loadCurveMonitorHeightDp(): Float = prefs.getFloat("curve_monitor_height_dp", 130f).coerceIn(56f, 240f)
 }

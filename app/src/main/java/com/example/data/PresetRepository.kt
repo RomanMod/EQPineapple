@@ -214,4 +214,10 @@ class PresetRepository(context: Context) {
     }
 
     fun loadFloatingOverlayEnabled(): Boolean = prefs.getBoolean("floating_overlay_enabled", false)
+
+    fun saveControlsLocked(locked: Boolean) {
+        prefs.edit().putBoolean("controls_locked", locked).apply()
+    }
+
+    fun loadControlsLocked(): Boolean = prefs.getBoolean("controls_locked", false)
 }

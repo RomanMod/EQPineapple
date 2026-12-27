@@ -61,6 +61,7 @@ fun HeaderBar(
     onOpenPresets: () -> Unit,
     onOpenRangeSelector: () -> Unit = {},
     onResetFlat: () -> Unit,
+    isLocked: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val statusColor by animateColorAsState(
@@ -260,7 +261,7 @@ fun HeaderBar(
                     .clip(RoundedCornerShape(10.dp))
                     .background(StudioSurfaceVariant)
                     .border(1.dp, StudioCardBorder, RoundedCornerShape(10.dp))
-                    .clickable { onResetFlat() }
+                    .clickable(enabled = !isLocked) { onResetFlat() }
                     .testTag("reset_flat_button"),
                 contentAlignment = Alignment.Center
             ) {
@@ -271,12 +272,12 @@ fun HeaderBar(
                     Icon(
                         imageVector = Icons.Default.RestartAlt,
                         contentDescription = "Сброс в Flat",
-                        tint = TextSecondary,
+                        tint = if (isLocked) TextDisabled else TextSecondary,
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
                         text = "Flat",
-                        color = TextSecondary,
+                        color = if (isLocked) TextDisabled else TextSecondary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
                     )

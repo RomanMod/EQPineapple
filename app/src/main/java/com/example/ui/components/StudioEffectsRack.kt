@@ -81,8 +81,10 @@ fun StudioEffectsRack(
     onPhaseShiftChanged: (Int) -> Unit,
     onPhaseInvertChanged: (Boolean) -> Unit,
     onToggleTestAudio: (AudioEffectManager.TestAudioMode) -> Unit,
+    isLocked: Boolean = false,
     modifier: Modifier = Modifier
 ) {
+    val canEdit = isEnabled && !isLocked
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -184,7 +186,7 @@ fun StudioEffectsRack(
                             .size(36.dp)
                             .clip(RoundedCornerShape(6.dp))
                             .background(StudioSurfaceVariant)
-                            .clickable(enabled = isEnabled) {
+                            .clickable(enabled = canEdit) {
                                 onPreampChanged((preampDb - 1f).coerceIn(-12f, 12f))
                             },
                         contentAlignment = Alignment.Center
@@ -206,7 +208,7 @@ fun StudioEffectsRack(
                             .size(36.dp)
                             .clip(RoundedCornerShape(6.dp))
                             .background(StudioSurfaceVariant)
-                            .clickable(enabled = isEnabled) {
+                            .clickable(enabled = canEdit) {
                                 onPreampChanged((preampDb + 1f).coerceIn(-12f, 12f))
                             },
                         contentAlignment = Alignment.Center
@@ -220,11 +222,14 @@ fun StudioEffectsRack(
                 value = preampDb,
                 onValueChange = { onPreampChanged((it * 10f).roundToInt() / 10f) },
                 valueRange = -12f..12f,
-                enabled = isEnabled,
+                enabled = canEdit,
                 colors = SliderDefaults.colors(
                     thumbColor = StudioAmber,
                     activeTrackColor = StudioAmber,
-                    inactiveTrackColor = StudioBackground
+                    inactiveTrackColor = StudioBackground,
+                    disabledThumbColor = if (isEnabled) StudioAmber.copy(alpha = 0.7f) else TextDisabled,
+                    disabledActiveTrackColor = if (isEnabled) StudioAmber.copy(alpha = 0.65f) else StudioSurfaceHighlight,
+                    disabledInactiveTrackColor = StudioBackground
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -263,11 +268,14 @@ fun StudioEffectsRack(
                     value = bassBoostPercent.toFloat(),
                     onValueChange = { onBassBoostChanged(it.roundToInt()) },
                     valueRange = 0f..100f,
-                    enabled = isEnabled,
+                    enabled = canEdit,
                     colors = SliderDefaults.colors(
                         thumbColor = NeonCyan,
                         activeTrackColor = NeonCyan,
-                        inactiveTrackColor = StudioBackground
+                        inactiveTrackColor = StudioBackground,
+                        disabledThumbColor = if (isEnabled) NeonCyan.copy(alpha = 0.7f) else TextDisabled,
+                        disabledActiveTrackColor = if (isEnabled) NeonCyan.copy(alpha = 0.65f) else StudioSurfaceHighlight,
+                        disabledInactiveTrackColor = StudioBackground
                     ),
                     modifier = Modifier.testTag("bass_boost_slider")
                 )
@@ -299,11 +307,14 @@ fun StudioEffectsRack(
                     value = virtualizerPercent.toFloat(),
                     onValueChange = { onVirtualizerChanged(it.roundToInt()) },
                     valueRange = 0f..100f,
-                    enabled = isEnabled,
+                    enabled = canEdit,
                     colors = SliderDefaults.colors(
                         thumbColor = ElectricViolet,
                         activeTrackColor = ElectricViolet,
-                        inactiveTrackColor = StudioBackground
+                        inactiveTrackColor = StudioBackground,
+                        disabledThumbColor = if (isEnabled) ElectricViolet.copy(alpha = 0.7f) else TextDisabled,
+                        disabledActiveTrackColor = if (isEnabled) ElectricViolet.copy(alpha = 0.65f) else StudioSurfaceHighlight,
+                        disabledInactiveTrackColor = StudioBackground
                     ),
                     modifier = Modifier.testTag("virtualizer_slider")
                 )
@@ -405,7 +416,7 @@ fun StudioEffectsRack(
                         .size(32.dp)
                         .clip(RoundedCornerShape(6.dp))
                         .background(StudioSurfaceVariant)
-                        .clickable(enabled = isEnabled) {
+                        .clickable(enabled = canEdit) {
                             onPhaseShiftChanged((phaseShiftDeg - 5).coerceIn(0, 180))
                         },
                     contentAlignment = Alignment.Center
@@ -419,7 +430,7 @@ fun StudioEffectsRack(
                         .size(32.dp)
                         .clip(RoundedCornerShape(6.dp))
                         .background(StudioSurfaceVariant)
-                        .clickable(enabled = isEnabled) {
+                        .clickable(enabled = canEdit) {
                             onPhaseShiftChanged((phaseShiftDeg - 1).coerceIn(0, 180))
                         },
                     contentAlignment = Alignment.Center
@@ -432,11 +443,14 @@ fun StudioEffectsRack(
                     value = phaseShiftDeg.toFloat(),
                     onValueChange = { onPhaseShiftChanged(it.roundToInt()) },
                     valueRange = 0f..180f,
-                    enabled = isEnabled,
+                    enabled = canEdit,
                     colors = SliderDefaults.colors(
                         thumbColor = NeonCyan,
                         activeTrackColor = NeonCyan,
-                        inactiveTrackColor = StudioSurfaceVariant
+                        inactiveTrackColor = StudioSurfaceVariant,
+                        disabledThumbColor = if (isEnabled) NeonCyan.copy(alpha = 0.7f) else TextDisabled,
+                        disabledActiveTrackColor = if (isEnabled) NeonCyan.copy(alpha = 0.65f) else StudioSurfaceHighlight,
+                        disabledInactiveTrackColor = StudioSurfaceVariant
                     ),
                     modifier = Modifier
                         .weight(1f)
@@ -449,7 +463,7 @@ fun StudioEffectsRack(
                         .size(32.dp)
                         .clip(RoundedCornerShape(6.dp))
                         .background(StudioSurfaceVariant)
-                        .clickable(enabled = isEnabled) {
+                        .clickable(enabled = canEdit) {
                             onPhaseShiftChanged((phaseShiftDeg + 1).coerceIn(0, 180))
                         },
                     contentAlignment = Alignment.Center
@@ -463,7 +477,7 @@ fun StudioEffectsRack(
                         .size(32.dp)
                         .clip(RoundedCornerShape(6.dp))
                         .background(StudioSurfaceVariant)
-                        .clickable(enabled = isEnabled) {
+                        .clickable(enabled = canEdit) {
                             onPhaseShiftChanged((phaseShiftDeg + 5).coerceIn(0, 180))
                         },
                     contentAlignment = Alignment.Center
@@ -481,27 +495,29 @@ fun StudioEffectsRack(
                     title = "0° Норма",
                     isSelected = phaseShiftDeg == 0 && !isPhaseInverted,
                     onClick = {
-                        onPhaseShiftChanged(0)
-                        if (isPhaseInverted) onPhaseInvertChanged(false)
+                        if (canEdit) {
+                            onPhaseShiftChanged(0)
+                            if (isPhaseInverted) onPhaseInvertChanged(false)
+                        }
                     },
                     modifier = Modifier.weight(1f)
                 )
                 QuickPhaseChip(
                     title = "45° Стерео",
                     isSelected = phaseShiftDeg == 45,
-                    onClick = { onPhaseShiftChanged(45) },
+                    onClick = { if (canEdit) onPhaseShiftChanged(45) },
                     modifier = Modifier.weight(1f)
                 )
                 QuickPhaseChip(
                     title = "90° 3D Сцена",
                     isSelected = phaseShiftDeg == 90,
-                    onClick = { onPhaseShiftChanged(90) },
+                    onClick = { if (canEdit) onPhaseShiftChanged(90) },
                     modifier = Modifier.weight(1f)
                 )
                 QuickPhaseChip(
                     title = "180° Противоф.",
                     isSelected = phaseShiftDeg == 180 || isPhaseInverted,
-                    onClick = { onPhaseShiftChanged(180) },
+                    onClick = { if (canEdit) onPhaseShiftChanged(180) },
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -517,7 +533,7 @@ fun StudioEffectsRack(
                         if (isPhaseInverted) StudioRed.copy(alpha = 0.5f) else StudioCardBorder,
                         RoundedCornerShape(8.dp)
                     )
-                    .clickable(enabled = isEnabled) {
+                    .clickable(enabled = canEdit) {
                         onPhaseInvertChanged(!isPhaseInverted)
                     }
                     .padding(horizontal = 10.dp, vertical = 6.dp),
@@ -555,7 +571,7 @@ fun StudioEffectsRack(
                 Switch(
                     checked = isPhaseInverted,
                     onCheckedChange = { onPhaseInvertChanged(it) },
-                    enabled = isEnabled,
+                    enabled = canEdit,
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = StudioRed,
                         checkedTrackColor = StudioRed.copy(alpha = 0.4f),

@@ -100,6 +100,7 @@ fun PinnedCurveMonitor(
     rangeLabel: String = "1 Гц – 32 кГц",
     isPinned: Boolean = false,
     isCollapsed: Boolean = false,
+    isLocked: Boolean = false,
     heightDp: Float = DEFAULT_MONITOR_HEIGHT_DP,
     masterGainDb: Float = 0f,
     onMasterGainChanged: ((Float) -> Unit)? = null,
@@ -285,6 +286,7 @@ fun PinnedCurveMonitor(
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut()
         ) {
+            val canEditMini = isEnabled && !isLocked
             val accentColor = when {
                 !isEnabled -> TextDisabled
                 masterGainDb > 6f -> StudioRed
@@ -325,7 +327,7 @@ fun PinnedCurveMonitor(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "Общая громкость",
+                            text = if (isLocked) "Громкость (замок)" else "Общая громкость",
                             color = if (isEnabled) TextPrimary else TextDisabled,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -344,7 +346,7 @@ fun PinnedCurveMonitor(
                                 color = if (isEnabled) accentColor.copy(alpha = 0.7f) else StudioCardBorder,
                                 shape = RoundedCornerShape(6.dp)
                             )
-                            .clickable(enabled = isEnabled) { onResetMasterGain?.invoke() }
+                            .clickable(enabled = canEditMini) { onResetMasterGain?.invoke() }
                             .padding(horizontal = 8.dp, vertical = 3.dp)
                             .testTag("mini_master_gain_badge"),
                         contentAlignment = Alignment.Center
@@ -370,15 +372,15 @@ fun PinnedCurveMonitor(
                             .minimumInteractiveComponentSize()
                             .size(width = 36.dp, height = 32.dp)
                             .clip(RoundedCornerShape(8.dp))
-                            .background(if (isEnabled) StudioSurfaceVariant else StudioSurface)
+                            .background(if (canEditMini) StudioSurfaceVariant else StudioSurface)
                             .border(1.dp, StudioCardBorder, RoundedCornerShape(8.dp))
-                            .clickable(enabled = isEnabled) { onNudgeMasterGain?.invoke(-1f) }
+                            .clickable(enabled = canEditMini) { onNudgeMasterGain?.invoke(-1f) }
                             .testTag("mini_master_minus_1"),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = "-1",
-                            color = if (isEnabled) NeonCyan else TextDisabled,
+                            color = if (canEditMini) NeonCyan else TextDisabled,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -393,11 +395,14 @@ fun PinnedCurveMonitor(
                             onMasterGainChanged?.invoke(rounded)
                         },
                         valueRange = -24f..20f,
-                        enabled = isEnabled,
+                        enabled = canEditMini,
                         colors = SliderDefaults.colors(
                             thumbColor = accentColor,
                             activeTrackColor = if (isEnabled) accentColor else StudioSurfaceHighlight,
-                            inactiveTrackColor = StudioSurfaceVariant
+                            inactiveTrackColor = StudioSurfaceVariant,
+                            disabledThumbColor = accentColor.copy(alpha = 0.7f),
+                            disabledActiveTrackColor = accentColor.copy(alpha = 0.65f),
+                            disabledInactiveTrackColor = StudioSurfaceVariant
                         ),
                         modifier = Modifier
                             .weight(1f)
@@ -409,15 +414,15 @@ fun PinnedCurveMonitor(
                             .minimumInteractiveComponentSize()
                             .size(width = 36.dp, height = 32.dp)
                             .clip(RoundedCornerShape(8.dp))
-                            .background(if (isEnabled) StudioSurfaceVariant else StudioSurface)
+                            .background(if (canEditMini) StudioSurfaceVariant else StudioSurface)
                             .border(1.dp, StudioCardBorder, RoundedCornerShape(8.dp))
-                            .clickable(enabled = isEnabled) { onNudgeMasterGain?.invoke(1f) }
+                            .clickable(enabled = canEditMini) { onNudgeMasterGain?.invoke(1f) }
                             .testTag("mini_master_plus_1"),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = "+1",
-                            color = if (isEnabled) StudioAmber else TextDisabled,
+                            color = if (canEditMini) StudioAmber else TextDisabled,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,

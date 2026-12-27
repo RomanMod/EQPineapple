@@ -21,6 +21,20 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
+private data class EqHistorySnapshot(
+    val bands16: List<EqBand>,
+    val bands40: List<EqBand>,
+    val simpleBassDb: Float,
+    val simpleMidDb: Float,
+    val simpleTrebleDb: Float,
+    val masterGainDb: Float,
+    val preampDb: Float,
+    val bassBoostPercent: Int,
+    val virtualizerPercent: Int,
+    val activePresetId: String?,
+    val activePresetName: String
+)
+
 data class EqualizerUiState(
     val isEnabled: Boolean = true,
     val mode: EqMode = EqMode.PRO_16_BAND,
@@ -52,7 +66,10 @@ data class EqualizerUiState(
     val isCurveMonitorPinned: Boolean = false,
     val isCurveMonitorCollapsed: Boolean = false,
     val curveMonitorHeightDp: Float = 130f,
-    val isOverlayEnabled: Boolean = false
+    val isOverlayEnabled: Boolean = false,
+    val isControlsLocked: Boolean = false,
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false
 ) {
     val allBands: List<EqBand>
         get() = if (mode == EqMode.ULTRA_40_BAND) bands40 else bands16
@@ -88,6 +105,16 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _uiState = MutableStateFlow(EqualizerUiState())
     val uiState: StateFlow<EqualizerUiState> = _uiState.asStateFlow()
+
+    private val undoStack = ArrayDeque<EqHistorySnapshot>()
+    private val redoStack = ArrayDeque<EqHistorySnapshot>()
+    private var lastHistoryPushMs: Long = 0L
+    private var isRestoringHistory: Boolean = false
+
+    companion object {
+        private const val MAX_HISTORY_SIZE = 50
+        private const val HISTORY_BURST_MS = 700L
+    }
 
     init {
         loadInitialState()
@@ -175,6 +202,7 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
         val monitorCollapsed = repository.loadCurveMonitorCollapsed()
         val monitorHeightDp = repository.loadCurveMonitorHeightDp()
         val overlayEnabled = repository.loadFloatingOverlayEnabled()
+        val controlsLocked = repository.loadControlsLocked()
 
         _uiState.update {
             it.copy(
@@ -199,7 +227,8 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
                 isCurveMonitorPinned = monitorPinned,
                 isCurveMonitorCollapsed = monitorCollapsed,
                 curveMonitorHeightDp = monitorHeightDp,
-                isOverlayEnabled = overlayEnabled
+                isOverlayEnabled = overlayEnabled,
+                isControlsLocked = controlsLocked
             )
         }
 
@@ -293,6 +322,100 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
         } catch (_: Throwable) {}
     }
 
+    fun toggleControlsLocked() {
+        val next = !_uiState.value.isControlsLocked
+        _uiState.update { it.copy(isControlsLocked = next) }
+        repository.saveControlsLocked(next)
+    }
+
+    private fun captureSnapshot(s: EqualizerUiState = _uiState.value) = EqHistorySnapshot(
+        bands16 = s.bands16,
+        bands40 = s.bands40,
+        simpleBassDb = s.simpleBassDb,
+        simpleMidDb = s.simpleMidDb,
+        simpleTrebleDb = s.simpleTrebleDb,
+        masterGainDb = s.masterGainDb,
+        preampDb = s.preampDb,
+        bassBoostPercent = s.bassBoostPercent,
+        virtualizerPercent = s.virtualizerPercent,
+        activePresetId = s.activePresetId,
+        activePresetName = s.activePresetName
+    )
+
+    private fun recordHistory(forceNewEntry: Boolean = false) {
+        if (isRestoringHistory) return
+        val now = System.currentTimeMillis()
+        if (!forceNewEntry && undoStack.isNotEmpty() && (now - lastHistoryPushMs) < HISTORY_BURST_MS) {
+            lastHistoryPushMs = now
+            return
+        }
+        undoStack.addLast(captureSnapshot())
+        while (undoStack.size > MAX_HISTORY_SIZE) {
+            undoStack.removeFirst()
+        }
+        redoStack.clear()
+        lastHistoryPushMs = now
+        syncHistoryFlags()
+    }
+
+    private fun syncHistoryFlags() {
+        _uiState.update {
+            it.copy(
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
+            )
+        }
+    }
+
+    private fun applySnapshot(snapshot: EqHistorySnapshot) {
+        isRestoringHistory = true
+        try {
+            val currentMode = _uiState.value.mode
+            _uiState.update {
+                it.copy(
+                    bands16 = snapshot.bands16,
+                    bands40 = snapshot.bands40,
+                    simpleBassDb = snapshot.simpleBassDb,
+                    simpleMidDb = snapshot.simpleMidDb,
+                    simpleTrebleDb = snapshot.simpleTrebleDb,
+                    masterGainDb = snapshot.masterGainDb,
+                    preampDb = snapshot.preampDb,
+                    bassBoostPercent = snapshot.bassBoostPercent,
+                    virtualizerPercent = snapshot.virtualizerPercent,
+                    activePresetId = snapshot.activePresetId,
+                    activePresetName = snapshot.activePresetName,
+                    canUndo = undoStack.isNotEmpty(),
+                    canRedo = redoStack.isNotEmpty()
+                )
+            }
+            val activeBands = if (currentMode == EqMode.ULTRA_40_BAND) snapshot.bands40 else snapshot.bands16
+            audioManager.applyBands(activeBands)
+            audioManager.setMasterGain(snapshot.masterGainDb)
+            audioManager.setPreamp(snapshot.preampDb)
+            audioManager.setBassBoost(snapshot.bassBoostPercent)
+            audioManager.setVirtualizer(snapshot.virtualizerPercent)
+            saveState()
+        } finally {
+            isRestoringHistory = false
+        }
+    }
+
+    fun undo() {
+        if (undoStack.isEmpty()) return
+        redoStack.addLast(captureSnapshot())
+        val previous = undoStack.removeLast()
+        lastHistoryPushMs = 0L
+        applySnapshot(previous)
+    }
+
+    fun redo() {
+        if (redoStack.isEmpty()) return
+        undoStack.addLast(captureSnapshot())
+        val next = redoStack.removeLast()
+        lastHistoryPushMs = 0L
+        applySnapshot(next)
+    }
+
     /**
      * Precision nudge by deltaDb (+1 or -1 dB) on a specific band slider by ID.
      */
@@ -342,6 +465,7 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun updateActiveBandsInternal(newActiveBands: List<EqBand>) {
+        recordHistory()
         val is40 = _uiState.value.mode == EqMode.ULTRA_40_BAND
         val b16: List<EqBand>
         val b40: List<EqBand>
@@ -397,6 +521,7 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun setSimpleBandGain(type: SimpleBandType, gainDb: Float) {
+        recordHistory()
         val clamped = gainDb.coerceIn(-15f, 15f)
         val state = _uiState.value
 
@@ -459,6 +584,7 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun applyPreset(preset: EqPreset) {
+        recordHistory(forceNewEntry = true)
         val new16 = _uiState.value.bands16.mapIndexed { index, band ->
             val gain = preset.gains.getOrElse(index) { 0f }
             band.copy(gainDb = gain)
@@ -541,6 +667,7 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
 
     // Preamp & Enhancement effects
     fun setPreamp(preampDb: Float) {
+        recordHistory()
         val clamped = preampDb.coerceIn(-12f, 12f)
         _uiState.update { it.copy(preampDb = clamped) }
         audioManager.setPreamp(clamped)
@@ -548,6 +675,7 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun setBassBoost(percent: Int) {
+        recordHistory()
         val clamped = percent.coerceIn(0, 100)
         _uiState.update { it.copy(bassBoostPercent = clamped) }
         audioManager.setBassBoost(clamped)
@@ -555,6 +683,7 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun setVirtualizer(percent: Int) {
+        recordHistory()
         val clamped = percent.coerceIn(0, 100)
         _uiState.update { it.copy(virtualizerPercent = clamped) }
         audioManager.setVirtualizer(clamped)
@@ -563,6 +692,7 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
 
     // Master Volume & Gain in dB
     fun setMasterGain(gainDb: Float) {
+        recordHistory()
         val rounded = (gainDb * 10f).roundToInt() / 10f
         val clamped = rounded.coerceIn(-24f, 20f)
         _uiState.update { it.copy(masterGainDb = clamped) }

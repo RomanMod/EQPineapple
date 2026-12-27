@@ -80,10 +80,12 @@ fun MasterControlCard(
     activeEngineLabel: String = "",
     hasGlobalControl: Boolean = true,
     isOverlayEnabled: Boolean = false,
+    isLocked: Boolean = false,
     onToggleOverlay: (Boolean) -> Unit = {},
     onRebindSessions: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val canEditGain = isEnabled && !isLocked
     val powerButtonBorderColor by animateColorAsState(
         targetValue = if (isEnabled) StudioGreen else StudioCardBorder,
         label = "powerBorder"
@@ -283,7 +285,7 @@ fun MasterControlCard(
                             },
                             RoundedCornerShape(8.dp)
                         )
-                        .clickable(enabled = isEnabled) { onResetMasterGain() }
+                        .clickable(enabled = canEditGain) { onResetMasterGain() }
                         .padding(horizontal = 12.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -313,7 +315,7 @@ fun MasterControlCard(
                     onMasterGainChanged(rounded)
                 },
                 valueRange = -24f..20f,
-                enabled = isEnabled,
+                enabled = canEditGain,
                 colors = SliderDefaults.colors(
                     thumbColor = when {
                         !isEnabled -> TextDisabled
@@ -327,7 +329,20 @@ fun MasterControlCard(
                         masterGainDb > 0f -> StudioAmber
                         else -> NeonCyan
                     },
-                    inactiveTrackColor = StudioSurfaceVariant
+                    inactiveTrackColor = StudioSurfaceVariant,
+                    disabledThumbColor = when {
+                        !isEnabled -> TextDisabled
+                        masterGainDb > 6f -> StudioRed.copy(alpha = 0.7f)
+                        masterGainDb > 0f -> StudioAmber.copy(alpha = 0.7f)
+                        else -> NeonCyan.copy(alpha = 0.7f)
+                    },
+                    disabledActiveTrackColor = when {
+                        !isEnabled -> StudioSurfaceHighlight
+                        masterGainDb > 6f -> StudioRed.copy(alpha = 0.65f)
+                        masterGainDb > 0f -> StudioAmber.copy(alpha = 0.65f)
+                        else -> NeonCyan.copy(alpha = 0.65f)
+                    },
+                    disabledInactiveTrackColor = StudioSurfaceVariant
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -363,7 +378,7 @@ fun MasterControlCard(
                 // -3 dB
                 MasterStepButton(
                     label = "-3",
-                    enabled = isEnabled,
+                    enabled = canEditGain,
                     onClick = { onNudgeMasterGain(-3f) },
                     testTag = "master_minus_3"
                 )
@@ -371,7 +386,7 @@ fun MasterControlCard(
                 // -1 dB (Core requirement)
                 MasterStepButton(
                     label = "-1 dB",
-                    enabled = isEnabled,
+                    enabled = canEditGain,
                     isPrimary = true,
                     onClick = { onNudgeMasterGain(-1f) },
                     testTag = "master_minus_1"
@@ -380,7 +395,7 @@ fun MasterControlCard(
                 // 0 dB Reset
                 MasterStepButton(
                     label = "0 dB",
-                    enabled = isEnabled,
+                    enabled = canEditGain,
                     isReset = true,
                     onClick = { onResetMasterGain() },
                     testTag = "master_reset_0"
@@ -389,7 +404,7 @@ fun MasterControlCard(
                 // +1 dB (Core requirement)
                 MasterStepButton(
                     label = "+1 dB",
-                    enabled = isEnabled,
+                    enabled = canEditGain,
                     isPrimary = true,
                     isBoost = true,
                     onClick = { onNudgeMasterGain(+1f) },
@@ -399,7 +414,7 @@ fun MasterControlCard(
                 // +3 dB
                 MasterStepButton(
                     label = "+3",
-                    enabled = isEnabled,
+                    enabled = canEditGain,
                     isBoost = true,
                     onClick = { onNudgeMasterGain(+3f) },
                     testTag = "master_plus_3"

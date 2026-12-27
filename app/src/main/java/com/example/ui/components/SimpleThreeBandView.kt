@@ -53,6 +53,7 @@ fun SimpleThreeBandView(
     midGainDb: Float,
     trebleGainDb: Float,
     isEnabled: Boolean,
+    isLocked: Boolean = false,
     onGainChanged: (SimpleBandType, Float) -> Unit,
     onNudge: (SimpleBandType, Float) -> Unit,
     onReset: (SimpleBandType) -> Unit,
@@ -70,6 +71,7 @@ fun SimpleThreeBandView(
             icon = Icons.Default.Waves,
             gainDb = bassGainDb,
             isEnabled = isEnabled,
+            isLocked = isLocked,
             onGainChanged = { onGainChanged(SimpleBandType.BASS, it) },
             onNudge = { onNudge(SimpleBandType.BASS, it) },
             onReset = { onReset(SimpleBandType.BASS) }
@@ -81,6 +83,7 @@ fun SimpleThreeBandView(
             icon = Icons.Default.MusicNote,
             gainDb = midGainDb,
             isEnabled = isEnabled,
+            isLocked = isLocked,
             onGainChanged = { onGainChanged(SimpleBandType.MID, it) },
             onNudge = { onNudge(SimpleBandType.MID, it) },
             onReset = { onReset(SimpleBandType.MID) }
@@ -92,6 +95,7 @@ fun SimpleThreeBandView(
             icon = Icons.Default.GraphicEq,
             gainDb = trebleGainDb,
             isEnabled = isEnabled,
+            isLocked = isLocked,
             onGainChanged = { onGainChanged(SimpleBandType.TREBLE, it) },
             onNudge = { onNudge(SimpleBandType.TREBLE, it) },
             onReset = { onReset(SimpleBandType.TREBLE) }
@@ -105,11 +109,13 @@ private fun SimpleBandCard(
     icon: ImageVector,
     gainDb: Float,
     isEnabled: Boolean,
+    isLocked: Boolean = false,
     onGainChanged: (Float) -> Unit,
     onNudge: (Float) -> Unit,
     onReset: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val canEdit = isEnabled && !isLocked
     val bandColor = Color(type.colorHex)
     val formattedGain = when {
         gainDb > 0f -> "+${((gainDb * 10f).roundToInt() / 10f)} dB"
@@ -179,7 +185,7 @@ private fun SimpleBandCard(
                     .clip(RoundedCornerShape(8.dp))
                     .background(if (isEnabled) bandColor.copy(alpha = 0.2f) else StudioSurfaceVariant)
                     .border(1.dp, if (isEnabled) bandColor.copy(alpha = 0.4f) else StudioCardBorder, RoundedCornerShape(8.dp))
-                    .clickable(enabled = isEnabled) { onReset() }
+                    .clickable(enabled = canEdit) { onReset() }
                     .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
                 Text(
@@ -203,11 +209,14 @@ private fun SimpleBandCard(
                 onGainChanged(rounded)
             },
             valueRange = -15f..15f,
-            enabled = isEnabled,
+            enabled = canEdit,
             colors = SliderDefaults.colors(
                 thumbColor = if (isEnabled) bandColor else TextDisabled,
                 activeTrackColor = if (isEnabled) bandColor else StudioSurfaceHighlight,
-                inactiveTrackColor = StudioBackground
+                inactiveTrackColor = StudioBackground,
+                disabledThumbColor = if (isEnabled) bandColor.copy(alpha = 0.7f) else TextDisabled,
+                disabledActiveTrackColor = if (isEnabled) bandColor.copy(alpha = 0.65f) else StudioSurfaceHighlight,
+                disabledInactiveTrackColor = StudioBackground
             ),
             modifier = Modifier
                 .fillMaxWidth()
@@ -225,7 +234,7 @@ private fun SimpleBandCard(
             // -3 dB
             QuickStepButton(
                 label = "-3",
-                enabled = isEnabled,
+                enabled = canEdit,
                 onClick = { onNudge(-3f) },
                 testTag = "simple_nudge_minus3_${type.name}",
                 modifier = Modifier.weight(1f)
@@ -234,7 +243,7 @@ private fun SimpleBandCard(
             // -1 dB (Core requirement)
             QuickStepButton(
                 label = "-1 dB",
-                enabled = isEnabled,
+                enabled = canEdit,
                 isPrimary = true,
                 color = bandColor,
                 onClick = { onNudge(-1f) },
@@ -245,7 +254,7 @@ private fun SimpleBandCard(
             // 0 dB Reset
             QuickStepButton(
                 label = "0 dB",
-                enabled = isEnabled,
+                enabled = canEdit,
                 onClick = { onReset() },
                 testTag = "simple_reset_${type.name}",
                 modifier = Modifier.weight(1.1f)
@@ -254,7 +263,7 @@ private fun SimpleBandCard(
             // +1 dB (Core requirement)
             QuickStepButton(
                 label = "+1 dB",
-                enabled = isEnabled,
+                enabled = canEdit,
                 isPrimary = true,
                 color = bandColor,
                 onClick = { onNudge(+1f) },
@@ -265,7 +274,7 @@ private fun SimpleBandCard(
             // +3 dB
             QuickStepButton(
                 label = "+3",
-                enabled = isEnabled,
+                enabled = canEdit,
                 onClick = { onNudge(+3f) },
                 testTag = "simple_nudge_plus3_${type.name}",
                 modifier = Modifier.weight(1f)

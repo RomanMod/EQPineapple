@@ -43,6 +43,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.EqMode
 import com.example.ui.components.BandSliderColumn
+import com.example.ui.components.EqualizerSafetyBar
 import com.example.ui.components.FrequencyRangeDialog
 import com.example.ui.components.FullScreenCurveEditorDialog
 import com.example.ui.components.HeaderBar
@@ -160,6 +161,7 @@ fun EqualizerMainScreen(viewModel: EqualizerViewModel) {
                     rangeLabel = uiState.rangeLabel,
                     isPinned = uiState.isCurveMonitorPinned,
                     isCollapsed = uiState.isCurveMonitorCollapsed,
+                    isLocked = uiState.isControlsLocked,
                     heightDp = uiState.curveMonitorHeightDp,
                     masterGainDb = uiState.masterGainDb,
                     onMasterGainChanged = { viewModel.setMasterGain(it) },
@@ -210,7 +212,8 @@ fun EqualizerMainScreen(viewModel: EqualizerViewModel) {
                         onSwitchMode = { viewModel.switchMode(it) },
                         onOpenPresets = { viewModel.setPresetSheetVisible(true) },
                         onOpenRangeSelector = { viewModel.openRangeSelector() },
-                        onResetFlat = { viewModel.resetToFlat() }
+                        onResetFlat = { viewModel.resetToFlat() },
+                        isLocked = uiState.isControlsLocked
                     )
                 }
 
@@ -229,6 +232,7 @@ fun EqualizerMainScreen(viewModel: EqualizerViewModel) {
                         activeEngineLabel = uiState.activeEngineLabel,
                         hasGlobalControl = uiState.hasGlobalControl,
                         isOverlayEnabled = uiState.isOverlayEnabled,
+                        isLocked = uiState.isControlsLocked,
                         onToggleOverlay = { enable ->
                             if (enable && !FloatingVolumeOverlay.canDrawOverlays(context)) {
                                 try {
@@ -250,7 +254,21 @@ fun EqualizerMainScreen(viewModel: EqualizerViewModel) {
                     )
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Undo / Redo History & Controls Lock Bar (prevents accidental slider hits while scrolling)
+                Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                    EqualizerSafetyBar(
+                        canUndo = uiState.canUndo,
+                        canRedo = uiState.canRedo,
+                        isLocked = uiState.isControlsLocked,
+                        onUndo = { viewModel.undo() },
+                        onRedo = { viewModel.redo() },
+                        onToggleLock = { viewModel.toggleControlsLocked() }
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
 
                 // Equalizer Bands: 3-Band Simple, 16-Band Pro, or 40-Band Ultra
                 if (uiState.mode == EqMode.SIMPLE_3_BAND) {
@@ -260,6 +278,7 @@ fun EqualizerMainScreen(viewModel: EqualizerViewModel) {
                         midGainDb = uiState.simpleMidDb,
                         trebleGainDb = uiState.simpleTrebleDb,
                         isEnabled = uiState.isEnabled,
+                        isLocked = uiState.isControlsLocked,
                         onGainChanged = { type, gain ->
                             viewModel.setSimpleBandGain(type, gain)
                         },
@@ -301,6 +320,7 @@ fun EqualizerMainScreen(viewModel: EqualizerViewModel) {
                                     band = band,
                                     bandIndex = index,
                                     isEnabled = uiState.isEnabled,
+                                    isLocked = uiState.isControlsLocked,
                                     onGainChanged = { newGain ->
                                         viewModel.setBandGain(band.id, newGain)
                                     },
@@ -328,6 +348,7 @@ fun EqualizerMainScreen(viewModel: EqualizerViewModel) {
                         phaseShiftDeg = uiState.phaseShiftDeg,
                         isPhaseInverted = uiState.isPhaseInverted,
                         isEnabled = uiState.isEnabled,
+                        isLocked = uiState.isControlsLocked,
                         testAudioMode = uiState.testAudioMode,
                         isTestPlaying = uiState.isTestPlaying,
                         onPreampChanged = { viewModel.setPreamp(it) },

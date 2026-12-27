@@ -59,11 +59,13 @@ fun BandSliderColumn(
     band: EqBand,
     bandIndex: Int,
     isEnabled: Boolean,
+    isLocked: Boolean = false,
     onGainChanged: (Float) -> Unit,
     onNudge: (deltaDb: Float) -> Unit,
     onReset: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val canEdit = isEnabled && !isLocked
     val categoryColor = Color(band.category.colorHex)
     val isBoosted = band.gainDb > 0.05f
     val isCut = band.gainDb < -0.05f
@@ -127,7 +129,7 @@ fun BandSliderColumn(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(6.dp))
                 .background(badgeBgColor)
-                .clickable(enabled = isEnabled) { onReset() }
+                .clickable(enabled = canEdit) { onReset() }
                 .padding(vertical = 2.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -147,9 +149,9 @@ fun BandSliderColumn(
             modifier = Modifier
                 .size(48.dp)
                 .clip(CircleShape)
-                .background(if (isEnabled) StudioSurfaceVariant else StudioBackground)
-                .border(1.dp, if (isEnabled) categoryColor.copy(alpha = 0.5f) else StudioCardBorder, CircleShape)
-                .clickable(enabled = isEnabled) {
+                .background(if (canEdit) StudioSurfaceVariant else StudioBackground)
+                .border(1.dp, if (canEdit) categoryColor.copy(alpha = 0.5f) else StudioCardBorder, CircleShape)
+                .clickable(enabled = canEdit) {
                     onNudge(+1f)
                 }
                 .testTag("nudge_plus_band_$bandIndex"),
@@ -157,7 +159,7 @@ fun BandSliderColumn(
         ) {
             Text(
                 text = "+1",
-                color = if (isEnabled) categoryColor else TextDisabled,
+                color = if (canEdit) categoryColor else TextDisabled,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.ExtraBold
             )
@@ -171,6 +173,7 @@ fun BandSliderColumn(
             min = band.minDb,
             max = band.maxDb,
             enabled = isEnabled,
+            isInteractive = canEdit,
             activeColor = categoryColor,
             onValueChange = onGainChanged,
             onDoubleTap = onReset,
@@ -187,9 +190,9 @@ fun BandSliderColumn(
             modifier = Modifier
                 .size(48.dp)
                 .clip(CircleShape)
-                .background(if (isEnabled) StudioSurfaceVariant else StudioBackground)
-                .border(1.dp, if (isEnabled) StudioCardBorder else Color.Transparent, CircleShape)
-                .clickable(enabled = isEnabled) {
+                .background(if (canEdit) StudioSurfaceVariant else StudioBackground)
+                .border(1.dp, if (canEdit) StudioCardBorder else Color.Transparent, CircleShape)
+                .clickable(enabled = canEdit) {
                     onNudge(-1f)
                 }
                 .testTag("nudge_minus_band_$bandIndex"),
@@ -197,7 +200,7 @@ fun BandSliderColumn(
         ) {
             Text(
                 text = "-1",
-                color = if (isEnabled) TextSecondary else TextDisabled,
+                color = if (canEdit) TextSecondary else TextDisabled,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.ExtraBold
             )
@@ -214,6 +217,7 @@ private fun CustomVerticalSlider(
     min: Float,
     max: Float,
     enabled: Boolean,
+    isInteractive: Boolean = enabled,
     activeColor: Color,
     onValueChange: (Float) -> Unit,
     onDoubleTap: () -> Unit,
@@ -224,8 +228,8 @@ private fun CustomVerticalSlider(
     Box(
         modifier = modifier
             .onGloballyPositioned { heightPx = it.size.height.toFloat() }
-            .pointerInput(enabled, min, max) {
-                if (!enabled) return@pointerInput
+            .pointerInput(isInteractive, min, max) {
+                if (!isInteractive) return@pointerInput
                 detectTapGestures(
                     onDoubleTap = { onDoubleTap() },
                     onTap = { offset ->
@@ -236,8 +240,8 @@ private fun CustomVerticalSlider(
                     }
                 )
             }
-            .pointerInput(enabled, min, max) {
-                if (!enabled) return@pointerInput
+            .pointerInput(isInteractive, min, max) {
+                if (!isInteractive) return@pointerInput
                 detectVerticalDragGestures { change, _ ->
                     val ratio = (1f - (change.position.y / heightPx)).coerceIn(0f, 1f)
                     val newValue = min + ratio * (max - min)

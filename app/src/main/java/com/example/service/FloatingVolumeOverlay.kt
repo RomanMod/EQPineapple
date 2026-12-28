@@ -3,6 +3,8 @@ package com.example.service
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.ClipDrawable
@@ -136,17 +138,20 @@ class FloatingVolumeOverlay(
         val accent = accentColorFor(currentGainDb, currentEnabled)
         val formatted = formatDb(currentGainDb)
 
-        statusDotBg?.setColor(if (currentEnabled) COLOR_GREEN else COLOR_DISABLED)
+        statusDotBg?.setColor(if (currentEnabled) COLOR_SILVER_LIGHT else COLOR_DISABLED)
 
-        panelBorderBg?.setStroke(dp(1.2f), adjustAlpha(accent, if (currentEnabled) 0.72f else 0.45f))
+        panelBorderBg?.setStroke(
+            dp(1f),
+            adjustAlpha(COLOR_BORDER_STRONG, if (currentEnabled) 0.85f else 0.45f)
+        )
 
         gainBadge?.apply {
             text = formatted
             setTextColor(accent)
             background = roundedRect(
-                fillColor = adjustAlpha(accent, if (currentEnabled) 0.16f else 0.08f),
-                strokeColor = adjustAlpha(accent, if (currentEnabled) 0.65f else 0.3f),
-                strokeWidthPx = dp(1),
+                fillColor = adjustAlpha(COLOR_SURFACE_VARIANT, if (currentEnabled) 0.9f else 0.55f),
+                strokeColor = adjustAlpha(COLOR_BORDER_STRONG, if (currentEnabled) 0.7f else 0.35f),
+                strokeWidthPx = dp(0.8f),
                 radiusPx = dp(6)
             )
         }
@@ -162,18 +167,21 @@ class FloatingVolumeOverlay(
             }
         }
 
-        listOf(minusBtn to COLOR_CYAN, plusBtn to COLOR_AMBER).forEach { (btn, color) ->
+        listOf(minusBtn, plusBtn).forEach { btn ->
             btn?.apply {
                 isEnabled = currentEnabled
-                setTextColor(if (currentEnabled) color else COLOR_DISABLED)
-                alpha = if (currentEnabled) 1f else 0.5f
+                setTextColor(if (currentEnabled) COLOR_TEXT_PRIMARY else COLOR_DISABLED)
+                alpha = if (currentEnabled) 0.95f else 0.45f
             }
         }
 
-        bubbleStrokeBg?.setStroke(dp(1.8f), accent)
+        bubbleStrokeBg?.setStroke(
+            dp(1.2f),
+            adjustAlpha(COLOR_BORDER_STRONG, if (currentEnabled) 0.85f else 0.45f)
+        )
         bubbleLabel?.apply {
             text = if (currentEnabled) formatDbShort(currentGainDb) else "OFF"
-            setTextColor(accent)
+            setTextColor(if (currentEnabled) COLOR_TEXT_PRIMARY else COLOR_DISABLED)
         }
     }
 
@@ -193,9 +201,9 @@ class FloatingVolumeOverlay(
         container: LinearLayout
     ): LinearLayout {
         val bg = roundedRect(
-            fillColor = adjustAlpha(COLOR_SURFACE, 0.96f),
-            strokeColor = COLOR_CYAN,
-            strokeWidthPx = dp(1.8f),
+            fillColor = adjustAlpha(COLOR_SURFACE, 0.86f),
+            strokeColor = adjustAlpha(COLOR_BORDER_STRONG, 0.85f),
+            strokeWidthPx = dp(1.2f),
             radiusPx = dp(24)
         )
         bubbleStrokeBg = bg
@@ -206,16 +214,18 @@ class FloatingVolumeOverlay(
             background = bg
             val size = dp(BUBBLE_SIZE_DP)
             layoutParams = LinearLayout.LayoutParams(size, size)
-            elevation = dp(10).toFloat()
+            elevation = dp(6).toFloat()
 
             val icon = ImageView(context).apply {
                 setImageResource(R.drawable.eq_fruit_icon)
                 scaleType = ImageView.ScaleType.CENTER_CROP
-                layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
+                colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) })
+                alpha = 0.78f
+                layoutParams = LinearLayout.LayoutParams(dp(19), dp(19))
             }
             val label = TextView(context).apply {
                 text = "0dB"
-                setTextColor(COLOR_CYAN)
+                setTextColor(COLOR_TEXT_PRIMARY)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
@@ -245,9 +255,9 @@ class FloatingVolumeOverlay(
         container: LinearLayout
     ): LinearLayout {
         val bg = roundedRect(
-            fillColor = adjustAlpha(COLOR_SURFACE, 0.95f),
-            strokeColor = adjustAlpha(COLOR_CYAN, 0.7f),
-            strokeWidthPx = dp(1.2f),
+            fillColor = adjustAlpha(COLOR_SURFACE, 0.90f),
+            strokeColor = adjustAlpha(COLOR_BORDER_STRONG, 0.85f),
+            strokeWidthPx = dp(1f),
             radiusPx = dp(14)
         )
         panelBorderBg = bg
@@ -272,7 +282,7 @@ class FloatingVolumeOverlay(
             setPadding(dp(2), 0, 0, dp(4))
         }
 
-        val dotBg = roundedRect(COLOR_GREEN, COLOR_GREEN, 0, dp(4))
+        val dotBg = roundedRect(COLOR_SILVER_LIGHT, COLOR_SILVER_LIGHT, 0, dp(4))
         statusDotBg = dotBg
         val dot = View(context).apply {
             background = dotBg
@@ -284,7 +294,7 @@ class FloatingVolumeOverlay(
 
         val badge = TextView(context).apply {
             text = "0 dB"
-            setTextColor(COLOR_CYAN)
+            setTextColor(COLOR_TEXT_PRIMARY)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
@@ -341,10 +351,10 @@ class FloatingVolumeOverlay(
             )
         }
 
-        val mBtn = buildSideStepButton("-1", COLOR_CYAN, marginEndDp = 3) {
+        val mBtn = buildSideStepButton("-1", COLOR_TEXT_PRIMARY, marginEndDp = 3) {
             onGainChanged((currentGainDb - 1f).coerceIn(MIN_DB, MAX_DB))
         }
-        val pBtn = buildSideStepButton("+1", COLOR_AMBER, marginStartDp = 3) {
+        val pBtn = buildSideStepButton("+1", COLOR_TEXT_PRIMARY, marginStartDp = 3) {
             onGainChanged((currentGainDb + 1f).coerceIn(MIN_DB, MAX_DB))
         }
         minusBtn = mBtn
@@ -552,9 +562,8 @@ class FloatingVolumeOverlay(
 
     private fun accentColorFor(gainDb: Float, enabled: Boolean): Int = when {
         !enabled -> COLOR_DISABLED
-        gainDb > 6f -> COLOR_RED
-        gainDb > 0f -> COLOR_AMBER
-        else -> COLOR_CYAN
+        gainDb > 0f -> COLOR_PURE_WHITE
+        else -> COLOR_SILVER_LIGHT
     }
 
     private fun dbToProgress(db: Float): Int {
@@ -612,17 +621,17 @@ class FloatingVolumeOverlay(
         private const val KEY_OVERLAY_Y = "floating_overlay_y"
         private const val KEY_OVERLAY_COLLAPSED = "floating_overlay_collapsed"
 
-        private const val COLOR_BACKGROUND = 0xFF0A0F15.toInt()
-        private const val COLOR_SURFACE = 0xFF111824.toInt()
-        private const val COLOR_SURFACE_VARIANT = 0xFF1A2332.toInt()
-        private const val COLOR_BORDER = 0xFF283548.toInt()
-        private const val COLOR_CYAN = 0xFF00E5FF.toInt()
-        private const val COLOR_GREEN = 0xFF22C55E.toInt()
-        private const val COLOR_AMBER = 0xFFFFB300.toInt()
-        private const val COLOR_RED = 0xFFFF5252.toInt()
-        private const val COLOR_TEXT_PRIMARY = 0xFFF1F5F9.toInt()
-        private const val COLOR_TEXT_SECONDARY = 0xFF94A3B8.toInt()
-        private const val COLOR_DISABLED = 0xFF475569.toInt()
+        // Stealthy Space Gray / Matte Black / Soft White palette
+        private const val COLOR_BACKGROUND = 0xFF141416.toInt()
+        private const val COLOR_SURFACE = 0xFF1C1C1E.toInt()
+        private const val COLOR_SURFACE_VARIANT = 0xFF2C2C2E.toInt()
+        private const val COLOR_BORDER = 0xFF3A3A3C.toInt()
+        private const val COLOR_BORDER_STRONG = 0xFF545458.toInt()
+        private const val COLOR_PURE_WHITE = 0xFFF2F2F7.toInt()
+        private const val COLOR_SILVER_LIGHT = 0xFFD1D1D6.toInt()
+        private const val COLOR_TEXT_PRIMARY = 0xFFE5E5EA.toInt()
+        private const val COLOR_TEXT_SECONDARY = 0xFFA1A1A6.toInt()
+        private const val COLOR_DISABLED = 0xFF636366.toInt()
 
         fun canDrawOverlays(context: Context): Boolean {
             return Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)

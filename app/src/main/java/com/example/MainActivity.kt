@@ -43,6 +43,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.EqMode
 import com.example.ui.components.BandSliderColumn
+import com.example.ui.components.FloatingOverlayToggleCard
 import com.example.ui.components.FrequencyRangeDialog
 import com.example.ui.components.FullScreenCurveEditorDialog
 import com.example.ui.components.HeaderBar
@@ -235,25 +236,7 @@ fun EqualizerMainScreen(viewModel: EqualizerViewModel) {
                         attachedApps = uiState.attachedApps,
                         activeEngineLabel = uiState.activeEngineLabel,
                         hasGlobalControl = uiState.hasGlobalControl,
-                        isOverlayEnabled = uiState.isOverlayEnabled,
                         isLocked = uiState.isControlsLocked,
-                        onToggleOverlay = { enable ->
-                            if (enable && !FloatingVolumeOverlay.canDrawOverlays(context)) {
-                                try {
-                                    val intent = Intent(
-                                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                        Uri.parse("package:${context.packageName}")
-                                    )
-                                    overlayPermissionLauncher.launch(intent)
-                                } catch (_: Throwable) {
-                                    try {
-                                        overlayPermissionLauncher.launch(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION))
-                                    } catch (_: Throwable) {}
-                                }
-                            } else {
-                                viewModel.setOverlayEnabled(enable)
-                            }
-                        },
                         onRebindSessions = { viewModel.rebindSessions() }
                     )
                 }
@@ -347,6 +330,32 @@ fun EqualizerMainScreen(viewModel: EqualizerViewModel) {
                         onPhaseShiftChanged = { viewModel.setPhaseShift(it) },
                         onPhaseInvertChanged = { viewModel.togglePhaseInvert(it) },
                         onToggleTestAudio = { viewModel.toggleTestAudio(it) }
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Floating Mini Volume Window Over All Apps (placed at the very bottom)
+                Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                    FloatingOverlayToggleCard(
+                        isOverlayEnabled = uiState.isOverlayEnabled,
+                        onToggleOverlay = { enable ->
+                            if (enable && !FloatingVolumeOverlay.canDrawOverlays(context)) {
+                                try {
+                                    val intent = Intent(
+                                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                        Uri.parse("package:${context.packageName}")
+                                    )
+                                    overlayPermissionLauncher.launch(intent)
+                                } catch (_: Throwable) {
+                                    try {
+                                        overlayPermissionLauncher.launch(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION))
+                                    } catch (_: Throwable) {}
+                                }
+                            } else {
+                                viewModel.setOverlayEnabled(enable)
+                            }
+                        }
                     )
                 }
             }

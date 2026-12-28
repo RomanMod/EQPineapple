@@ -105,32 +105,32 @@ fun HeaderBar(
                     maxLines = 1
                 )
 
-                // Interactive Frequency Range Selector Chip
+                // Interactive Frequency Range Selector Chip (primary range picker)
+                val rangeTint = if (isLocked) TextDisabled else NeonCyan
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .background(NeonCyan.copy(alpha = 0.15f))
-                        .border(1.dp, NeonCyan.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
-                        .clickable { onOpenRangeSelector() }
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                        .background(if (isLocked) StudioSurfaceVariant else NeonCyan.copy(alpha = 0.15f))
+                        .border(
+                            1.dp,
+                            if (isLocked) StudioCardBorder else NeonCyan.copy(alpha = 0.55f),
+                            RoundedCornerShape(6.dp)
+                        )
+                        .clickable(enabled = !isLocked) { onOpenRangeSelector() }
+                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                        .testTag("monitor_range_chip")
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         Text(
-                            text = rangeLabel,
-                            color = NeonCyan,
+                            text = "$rangeLabel ▾",
+                            color = rangeTint,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             softWrap = false
-                        )
-                        Icon(
-                            imageVector = Icons.Default.Tune,
-                            contentDescription = "Сменить диапазон частот",
-                            tint = NeonCyan,
-                            modifier = Modifier.size(11.dp)
                         )
                     }
                 }

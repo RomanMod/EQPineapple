@@ -24,10 +24,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.VolumeDown
 import androidx.compose.material.icons.filled.VolumeUp
@@ -128,7 +131,11 @@ fun PinnedCurveMonitor(
     val displayedHeightDp = if (isDraggingHandle) dragHeightDp else heightDp
     val isCompactHeight = displayedHeightDp < 84f
 
-    val showSafetyBar = onUndo != null || onRedo != null || onToggleLock != null
+    val borderColor = when {
+        isDraggingHandle -> NeonCyan.copy(alpha = 0.7f)
+        isLocked -> StudioAmber.copy(alpha = 0.65f)
+        else -> StudioCardBorder
+    }
 
     Column(
         modifier = modifier
@@ -137,167 +144,113 @@ fun PinnedCurveMonitor(
             .background(StudioSurface)
             .border(
                 width = 1.dp,
-                color = if (isDraggingHandle) NeonCyan.copy(alpha = 0.7f) else StudioCardBorder,
+                color = borderColor,
                 shape = RoundedCornerShape(16.dp)
             )
             .padding(
-                start = 12.dp,
-                end = 12.dp,
-                top = 10.dp,
-                bottom = if (isCollapsed) 10.dp else 4.dp
+                start = 10.dp,
+                end = 10.dp,
+                top = 6.dp,
+                bottom = if (isCollapsed) 8.dp else 4.dp
             )
             .testTag("pinned_curve_monitor"),
-        verticalArrangement = Arrangement.spacedBy(if (isCollapsed && onMasterGainChanged == null && !showSafetyBar) 0.dp else 7.dp)
+        verticalArrangement = Arrangement.spacedBy(if (isCollapsed && onMasterGainChanged == null) 0.dp else 4.dp)
     ) {
-        // Top Toolbar: Status, Range Chip, Draw Button, Pin & Collapse Controls
+        // Single Compact Icon Toolbar: [●] [↶] [↷]  ...  [✎] [📌] [▴]
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // Left: Status dot + Undo/Redo icon-only buttons
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .padding(end = 6.dp)
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Box(
                     modifier = Modifier
+                        .padding(start = 2.dp, end = 6.dp)
                         .size(8.dp)
                         .clip(CircleShape)
-                        .background(if (isEnabled) NeonCyan else TextDisabled)
+                        .background(
+                            when {
+                                !isEnabled -> TextDisabled
+                                isLocked -> StudioAmber
+                                else -> NeonCyan
+                            }
+                        )
                 )
 
-                Text(
-                    text = "АЧХ",
-                    color = TextPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.5.sp,
-                    maxLines = 1,
-                    softWrap = false
-                )
+                if (onUndo != null) {
+                    val undoEnabled = canUndo && !isLocked
+                    MonitorIconButton(
+                        icon = Icons.AutoMirrored.Filled.Undo,
+                        contentDescription = "Назад",
+                        tint = if (undoEnabled) NeonCyan else TextDisabled,
+                        containerColor = if (undoEnabled) NeonCyan.copy(alpha = 0.14f) else StudioSurfaceVariant,
+                        borderColor = if (undoEnabled) NeonCyan.copy(alpha = 0.55f) else StudioCardBorder,
+                        enabled = undoEnabled,
+                        onClick = onUndo,
+                        testTag = "undo_eq_button"
+                    )
+                }
 
-                // Range chip
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(NeonCyan.copy(alpha = 0.12f))
-                        .border(0.8.dp, NeonCyan.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
-                        .clickable { onOpenRangeSelector?.invoke() }
-                        .padding(horizontal = 6.dp, vertical = 3.dp)
-                        .testTag("monitor_range_chip")
-                ) {
-                    Text(
-                        text = "$rangeLabel ▾",
-                        color = NeonCyan,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
+                if (onRedo != null) {
+                    val redoEnabled = canRedo && !isLocked
+                    MonitorIconButton(
+                        icon = Icons.AutoMirrored.Filled.Redo,
+                        contentDescription = "Вперёд",
+                        tint = if (redoEnabled) NeonCyan else TextDisabled,
+                        containerColor = if (redoEnabled) NeonCyan.copy(alpha = 0.14f) else StudioSurfaceVariant,
+                        borderColor = if (redoEnabled) NeonCyan.copy(alpha = 0.55f) else StudioCardBorder,
+                        enabled = redoEnabled,
+                        onClick = onRedo,
+                        testTag = "redo_eq_button"
                     )
                 }
             }
 
+            // Right: Draw (icon-only), Pin, Collapse
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                // Full-screen curve draw button
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(NeonCyan.copy(alpha = 0.18f))
-                        .border(1.dp, NeonCyan.copy(alpha = 0.8f), RoundedCornerShape(8.dp))
-                        .clickable { onOpenFullScreenEditor() }
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                        .testTag("open_fullscreen_curve_button"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Draw,
-                            contentDescription = "Рисовать кривую",
-                            tint = NeonCyan,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = "Рисовать",
-                            color = NeonCyan,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                }
+                MonitorIconButton(
+                    icon = Icons.Default.Draw,
+                    contentDescription = "Рисовать кривую",
+                    tint = if (isLocked) TextDisabled else NeonCyan,
+                    containerColor = if (isLocked) StudioSurfaceVariant else NeonCyan.copy(alpha = 0.16f),
+                    borderColor = if (isLocked) StudioCardBorder else NeonCyan.copy(alpha = 0.75f),
+                    enabled = !isLocked,
+                    onClick = onOpenFullScreenEditor,
+                    testTag = "open_fullscreen_curve_button"
+                )
 
-                // Pin / Unpin button (Fixed at top vs scrolls with content)
                 if (onTogglePin != null) {
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (isPinned) NeonCyan.copy(alpha = 0.18f) else StudioSurfaceVariant)
-                            .border(
-                                1.dp,
-                                if (isPinned) NeonCyan.copy(alpha = 0.7f) else StudioCardBorder,
-                                RoundedCornerShape(8.dp)
-                            )
-                            .clickable { onTogglePin() }
-                            .testTag("toggle_monitor_pin_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (isPinned) Icons.Default.PushPin else Icons.Outlined.PushPin,
-                            contentDescription = if (isPinned) "Открепить график (двигать при прокрутке)" else "Закрепить график сверху",
-                            tint = if (isPinned) NeonCyan else TextSecondary,
-                            modifier = Modifier
-                                .size(15.dp)
-                                .rotate(if (isPinned) 0f else 45f)
-                        )
-                    }
+                    MonitorIconButton(
+                        icon = if (isPinned) Icons.Default.PushPin else Icons.Outlined.PushPin,
+                        contentDescription = if (isPinned) "Открепить график (двигать при прокрутке)" else "Закрепить график сверху",
+                        tint = if (isPinned) NeonCyan else TextSecondary,
+                        containerColor = if (isPinned) NeonCyan.copy(alpha = 0.18f) else StudioSurfaceVariant,
+                        borderColor = if (isPinned) NeonCyan.copy(alpha = 0.7f) else StudioCardBorder,
+                        iconRotation = if (isPinned) 0f else 45f,
+                        onClick = onTogglePin,
+                        testTag = "toggle_monitor_pin_button"
+                    )
                 }
 
-                // Collapse / Expand button
                 if (onToggleCollapse != null) {
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(StudioSurfaceVariant)
-                            .border(1.dp, StudioCardBorder, RoundedCornerShape(8.dp))
-                            .clickable { onToggleCollapse() }
-                            .testTag("toggle_monitor_collapse_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (isCollapsed) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp,
-                            contentDescription = if (isCollapsed) "Развернуть график" else "Свернуть график",
-                            tint = TextSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                    MonitorIconButton(
+                        icon = if (isCollapsed) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp,
+                        contentDescription = if (isCollapsed) "Развернуть график" else "Свернуть график",
+                        tint = TextSecondary,
+                        containerColor = StudioSurfaceVariant,
+                        borderColor = StudioCardBorder,
+                        onClick = onToggleCollapse,
+                        testTag = "toggle_monitor_collapse_button"
+                    )
                 }
             }
-        }
-
-        // Integrated Undo / Redo History & Controls Lock Bar (always accessible in pinned zone)
-        if (showSafetyBar) {
-            EqualizerSafetyBar(
-                canUndo = canUndo,
-                canRedo = canRedo,
-                isLocked = isLocked,
-                onUndo = { onUndo?.invoke() },
-                onRedo = { onRedo?.invoke() },
-                onToggleLock = { onToggleLock?.invoke() },
-                embedded = true
-            )
         }
 
         // Mini Master Volume Window (shown when curve monitor is collapsed)
@@ -347,7 +300,7 @@ fun PinnedCurveMonitor(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = if (isLocked) "Громкость (замок)" else "Общая громкость",
+                            text = if (isLocked) "Громкость (заперто)" else "Общая громкость",
                             color = if (isEnabled) TextPrimary else TextDisabled,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -355,6 +308,35 @@ fun PinnedCurveMonitor(
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis
                         )
+                        if (onToggleLock != null) {
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clickable { onToggleLock() }
+                                    .testTag("toggle_controls_lock_button"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(if (isLocked) StudioAmber.copy(alpha = 0.22f) else StudioSurfaceVariant)
+                                        .border(
+                                            1.dp,
+                                            if (isLocked) StudioAmber else StudioCardBorder,
+                                            RoundedCornerShape(6.dp)
+                                        )
+                                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                                        contentDescription = if (isLocked) "Разблокировать управление" else "Заблокировать управление",
+                                        tint = if (isLocked) StudioAmber else TextSecondary,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     Box(
@@ -611,35 +593,55 @@ fun PinnedCurveMonitor(
                                 softWrap = false
                             )
                         }
-                    } else if (!isCompactHeight) {
-                        // Subtle Touch-Protected overlay chip
+                    } else {
+                        // Interactive Unified Lock Toggle Chip (compact visual with full 48dp touch area)
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomStart)
-                                .padding(8.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(StudioSurface.copy(alpha = 0.85f))
-                                .border(0.5.dp, StudioCardBorder, RoundedCornerShape(4.dp))
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                .minimumInteractiveComponentSize()
+                                .clickable(enabled = onToggleLock != null) { onToggleLock?.invoke() }
+                                .padding(horizontal = 6.dp, vertical = if (isCompactHeight) 2.dp else 6.dp)
+                                .testTag("toggle_controls_lock_button"),
+                            contentAlignment = Alignment.BottomStart
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(
+                                        if (isLocked) StudioAmber.copy(alpha = 0.22f)
+                                        else StudioSurface.copy(alpha = 0.9f)
+                                    )
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (isLocked) StudioAmber else StudioCardBorder,
+                                        shape = RoundedCornerShape(6.dp)
+                                    )
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.Lock,
-                                    contentDescription = null,
-                                    tint = TextTertiary,
-                                    modifier = Modifier.size(10.dp)
-                                )
-                                Text(
-                                    text = if (isPinned) "Закреплён • Защита" else "Защита от касаний",
-                                    color = TextTertiary,
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                                        contentDescription = if (isLocked) "Разблокировать все ползунки и кнопки" else "Заблокировать все ползунки и кнопки от случайных касаний",
+                                        tint = if (isLocked) StudioAmber else TextSecondary,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Text(
+                                        text = when {
+                                            isLocked && isCompactHeight -> "Заперто"
+                                            isLocked -> "Заблокировано"
+                                            isCompactHeight -> "Замок"
+                                            else -> "Защита от касаний"
+                                        },
+                                        color = if (isLocked) StudioAmber else TextSecondary,
+                                        fontSize = 10.sp,
+                                        fontWeight = if (isLocked) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
                             }
                         }
                     }
@@ -698,5 +700,39 @@ fun PinnedCurveMonitor(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun MonitorIconButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    tint: Color,
+    containerColor: Color,
+    borderColor: Color,
+    onClick: () -> Unit,
+    testTag: String,
+    enabled: Boolean = true,
+    iconRotation: Float = 0f
+) {
+    Box(
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .size(34.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(containerColor)
+            .border(1.dp, borderColor, RoundedCornerShape(8.dp))
+            .clickable(enabled = enabled) { onClick() }
+            .testTag(testTag),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier
+                .size(17.dp)
+                .rotate(iconRotation)
+        )
     }
 }

@@ -112,9 +112,15 @@ class AudioEffectManager private constructor(private val context: Context) {
     val masterGainFlow: StateFlow<Float> = _masterGainFlow.asStateFlow()
     private val _overlayVisibleFlow = MutableStateFlow(false)
     val overlayVisibleFlow: StateFlow<Boolean> = _overlayVisibleFlow.asStateFlow()
+    @Volatile
+    private var useSystemVolumeMode: Boolean = false
+    private val _systemVolumeModeFlow = MutableStateFlow(false)
+    val systemVolumeModeFlow: StateFlow<Boolean> = _systemVolumeModeFlow.asStateFlow()
     private var preampDb: Float = 0f
     private var bassBoostPercent: Int = 0
     private var virtualizerPercent: Int = 0
+    private var lastGlobalLoudnessMb: Int? = null
+    private var lastGlobalLoudnessEnabled: Boolean? = null
 
     @Volatile
     private var lastReacquireMs: Long = 0L
@@ -169,6 +175,76 @@ class AudioEffectManager private constructor(private val context: Context) {
         return dp.hasControl()
     }
 
+    private fun currentSplitGain(): DspCurveCalculator.SplitGain {
+        return DspCurveCalculator.computeGlobalSplitGain(
+            masterGainDb = masterGainDb,
+            preampDb = preampDb,
+            useSystemVolumeMode = useSystemVolumeMode
+        )
+    }
+
+    private fun applyGlobalDpState(enabled: Boolean = isEnabled, force: Boolean = false) {
+        val split = currentSplitGain()
+        val hasGlobalLoudness = loudnessEnhancer != null
+        globalDpEngine?.applyState(
+            bands = currentBands,
+            masterGainDb = masterGainDb,
+            preampDb = preampDb,
+            bassBoostPercent = bassBoostPercent,
+            enabled = enabled,
+            overrideInputGainDb = if (hasGlobalLoudness || useSystemVolumeMode) split.dpInputGainDb else null,
+            effectiveBoostDbForLimiter = if (hasGlobalLoudness || useSystemVolumeMode) split.effectiveBoostDb else null,
+            force = force
+        )
+    }
+
+    private fun updateEngineLabel(dpActive: Boolean, legacyEq: Equalizer? = globalEqualizer, legacyControl: Boolean = true) {
+        val hasLoudness = loudnessEnhancer != null
+        _activeEngineLabel.value = when {
+            useSystemVolumeMode && hasLoudness ->
+                "Поток системы + Loudness(0)"
+            useSystemVolumeMode ->
+                "Поток системы (STREAM_MUSIC)"
+            dpActive && hasLoudness ->
+                "DP ${globalDpEngine?.bandCount ?: 16}-пол. + Loudness(0)"
+            dpActive ->
+                "DynamicsProcessing ${globalDpEngine?.bandCount ?: 16}-пол."
+            legacyEq != null && legacyControl && hasLoudness ->
+                "EQ (${legacyEq.numberOfBands} пол.) + Loudness(0)"
+            legacyEq != null && legacyControl ->
+                "Системный EQ (${legacyEq.numberOfBands} пол.)"
+            legacyEq != null && !legacyControl ->
+                "Конфликт контроля (откл. Dolby/EQ)"
+            hasLoudness ->
+                "LoudnessEnhancer(0)"
+            else -> "Ограничено системой"
+        }
+    }
+
+    private fun ensureGlobalLoudnessEnhancer(force: Boolean = false) {
+        if (loudnessEnhancer == null) {
+            try {
+                loudnessEnhancer = LoudnessEnhancer(0).apply {
+                    enabled = isEnabled
+                }
+                lastGlobalLoudnessMb = null
+                lastGlobalLoudnessEnabled = isEnabled
+                Log.d(TAG, "Global LoudnessEnhancer(0) initialized")
+            } catch (e: Throwable) {
+                Log.w(TAG, "LoudnessEnhancer not supported on session 0: ${e.message}")
+            }
+        }
+        applyLoudnessToEnhancer(loudnessEnhancer, isGlobal = true, force = force)
+        loudnessEnhancer?.let {
+            if (force || lastGlobalLoudnessEnabled != isEnabled) {
+                try {
+                    it.enabled = isEnabled
+                    lastGlobalLoudnessEnabled = isEnabled
+                } catch (_: Throwable) {}
+            }
+        }
+    }
+
     @Synchronized
     fun initEffects(forceRecreate: Boolean = false) {
         if (forceRecreate) {
@@ -197,20 +273,18 @@ class AudioEffectManager private constructor(private val context: Context) {
             }
         }
 
+        // Always keep LoudnessEnhancer(0) active on the global mix so players like AIMP
+        // (which may bypass DP on session 0) still respond to volume boost just like bass boosters.
+        ensureGlobalLoudnessEnhancer()
+
         val dpActive = isUsingGlobalDp()
 
         if (dpActive) {
-            // Release/disable legacy EQ/Bass/Loudness on session 0 to avoid double-EQ distortion
-            releaseLegacyEqBassLoudness()
-            globalDpEngine?.applyState(
-                bands = currentBands,
-                masterGainDb = masterGainDb,
-                preampDb = preampDb,
-                bassBoostPercent = bassBoostPercent,
-                enabled = isEnabled
-            )
+            // Release legacy EQ & BassBoost on session 0 to avoid double-EQ distortion (keep LoudnessEnhancer(0)!)
+            releaseLegacyEqAndBassOnly()
+            applyGlobalDpState(enabled = isEnabled)
             _hasGlobalControl.value = true
-            _activeEngineLabel.value = "DynamicsProcessing ${globalDpEngine?.bandCount ?: 16}-пол."
+            updateEngineLabel(dpActive = true)
         } else {
             // 2. Fallback: Initialize each legacy effect independently so one failure never blocks others
             if (globalEqualizer == null) {
@@ -232,20 +306,10 @@ class AudioEffectManager private constructor(private val context: Context) {
                 }
             }
 
-            if (loudnessEnhancer == null) {
-                try {
-                    loudnessEnhancer = LoudnessEnhancer(0).apply {
-                        enabled = isEnabled
-                    }
-                } catch (e: Throwable) {
-                    Log.w(TAG, "LoudnessEnhancer not supported on session 0: ${e.message}")
-                }
-            }
-
             val legacyEq = globalEqualizer
             val legacyControl = legacyEq?.let {
                 try { it.hasControl() } catch (_: Throwable) { true }
-            } ?: (globalDpEngine != null)
+            } ?: (globalDpEngine != null || loudnessEnhancer != null)
 
             if (legacyEq != null) {
                 applyBandsToEqualizer(legacyEq, currentBands)
@@ -257,19 +321,9 @@ class AudioEffectManager private constructor(private val context: Context) {
                     it.enabled = isEnabled
                 } catch (_: Throwable) {}
             }
-            applyLoudnessToEnhancer(loudnessEnhancer)
-            loudnessEnhancer?.let {
-                try { it.enabled = isEnabled } catch (_: Throwable) {}
-            }
 
             _hasGlobalControl.value = legacyControl
-            _activeEngineLabel.value = when {
-                legacyEq != null && legacyControl ->
-                    "Системный EQ (${legacyEq.numberOfBands} пол.)"
-                legacyEq != null && !legacyControl ->
-                    "Конфликт контроля (откл. Dolby/EQ)"
-                else -> "Ограничено системой"
-            }
+            updateEngineLabel(dpActive = false, legacyEq = legacyEq, legacyControl = legacyControl)
         }
 
         // 3. Always attach Virtualizer independently for 3D Surround (DP does not virtualize stereo)
@@ -290,19 +344,21 @@ class AudioEffectManager private constructor(private val context: Context) {
         updateAttachedAppsList()
     }
 
-    private fun releaseLegacyEqBassLoudness() {
+    private fun releaseLegacyEqAndBassOnly() {
         try { globalEqualizer?.release() } catch (_: Throwable) {}
         globalEqualizer = null
         try { bassBoost?.release() } catch (_: Throwable) {}
         bassBoost = null
-        try { loudnessEnhancer?.release() } catch (_: Throwable) {}
-        loudnessEnhancer = null
     }
 
     private fun releaseGlobalEffects() {
         try { globalDpEngine?.release() } catch (_: Throwable) {}
         globalDpEngine = null
-        releaseLegacyEqBassLoudness()
+        releaseLegacyEqAndBassOnly()
+        try { loudnessEnhancer?.release() } catch (_: Throwable) {}
+        loudnessEnhancer = null
+        lastGlobalLoudnessMb = null
+        lastGlobalLoudnessEnabled = null
         try { virtualizer?.release() } catch (_: Throwable) {}
         virtualizer = null
     }
@@ -378,6 +434,7 @@ class AudioEffectManager private constructor(private val context: Context) {
 
     @Synchronized
     fun ensureGlobalEffectsHealthy() {
+        ensureGlobalLoudnessEnhancer()
         val dp = globalDpEngine
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             if (dp == null || !dp.hasControl()) {
@@ -388,13 +445,7 @@ class AudioEffectManager private constructor(private val context: Context) {
                     return
                 }
             } else if (isEnabled && !dp.isEffectEnabled()) {
-                dp.applyState(
-                    bands = currentBands,
-                    masterGainDb = masterGainDb,
-                    preampDb = preampDb,
-                    bassBoostPercent = bassBoostPercent,
-                    enabled = true
-                )
+                applyGlobalDpState(enabled = true, force = true)
             }
         } else {
             val eq = globalEqualizer
@@ -411,16 +462,11 @@ class AudioEffectManager private constructor(private val context: Context) {
 
     @Synchronized
     private fun syncGlobalState() {
+        ensureGlobalLoudnessEnhancer(force = true)
         if (isUsingGlobalDp()) {
-            globalDpEngine?.applyState(
-                bands = currentBands,
-                masterGainDb = masterGainDb,
-                preampDb = preampDb,
-                bassBoostPercent = bassBoostPercent,
-                enabled = isEnabled
-            )
+            applyGlobalDpState(enabled = isEnabled, force = true)
             _hasGlobalControl.value = true
-            _activeEngineLabel.value = "DynamicsProcessing ${globalDpEngine?.bandCount ?: 16}-пол."
+            updateEngineLabel(dpActive = true)
         } else {
             globalEqualizer?.let {
                 applyBandsToEqualizer(it, currentBands)
@@ -432,10 +478,7 @@ class AudioEffectManager private constructor(private val context: Context) {
                     it.enabled = isEnabled
                 } catch (_: Throwable) {}
             }
-            loudnessEnhancer?.let {
-                applyLoudnessToEnhancer(it)
-                try { it.enabled = isEnabled } catch (_: Throwable) {}
-            }
+            updateEngineLabel(dpActive = false)
         }
 
         virtualizer?.let {
@@ -455,20 +498,20 @@ class AudioEffectManager private constructor(private val context: Context) {
         }
         try {
             if (isUsingGlobalDp()) {
-                globalDpEngine?.applyState(
-                    bands = currentBands,
-                    masterGainDb = masterGainDb,
-                    preampDb = preampDb,
-                    bassBoostPercent = bassBoostPercent,
-                    enabled = enabled
-                )
+                applyGlobalDpState(enabled = enabled)
             } else {
                 globalEqualizer?.enabled = enabled
                 bassBoost?.enabled = enabled
-                loudnessEnhancer?.enabled = enabled
+            }
+            loudnessEnhancer?.let {
+                applyLoudnessToEnhancer(it, isGlobal = true)
+                it.enabled = enabled
+                lastGlobalLoudnessEnabled = enabled
             }
             virtualizer?.enabled = enabled
 
+            val split = currentSplitGain()
+            val hasGlobalLoudness = loudnessEnhancer != null
             activeSessions.values.forEach { s ->
                 try {
                     s.dpEngine?.applyState(
@@ -476,13 +519,18 @@ class AudioEffectManager private constructor(private val context: Context) {
                         masterGainDb = masterGainDb,
                         preampDb = preampDb,
                         bassBoostPercent = bassBoostPercent,
-                        enabled = enabled
+                        enabled = enabled,
+                        overrideInputGainDb = if (hasGlobalLoudness || useSystemVolumeMode) split.dpInputGainDb else null,
+                        effectiveBoostDbForLimiter = if (hasGlobalLoudness || useSystemVolumeMode) split.effectiveBoostDb else null
                     )
                 } catch (_: Throwable) {}
                 try { s.equalizer?.enabled = enabled } catch (_: Throwable) {}
                 try { s.bassBoost?.enabled = enabled } catch (_: Throwable) {}
                 try { s.virtualizer?.enabled = enabled } catch (_: Throwable) {}
-                try { s.loudnessEnhancer?.enabled = enabled } catch (_: Throwable) {}
+                try {
+                    applyLoudnessToEnhancer(s.loudnessEnhancer, isGlobal = false)
+                    s.loudnessEnhancer?.enabled = enabled
+                } catch (_: Throwable) {}
             }
         } catch (e: Throwable) {
             Log.e(TAG, "Error toggling equalizer enabled state: ${e.message}")
@@ -524,17 +572,13 @@ class AudioEffectManager private constructor(private val context: Context) {
         currentBands = bands
 
         if (isUsingGlobalDp()) {
-            globalDpEngine?.applyState(
-                bands = bands,
-                masterGainDb = masterGainDb,
-                preampDb = preampDb,
-                bassBoostPercent = bassBoostPercent,
-                enabled = isEnabled
-            )
+            applyGlobalDpState(enabled = isEnabled)
         } else {
             applyBandsToEqualizer(globalEqualizer, bands)
         }
 
+        val split = currentSplitGain()
+        val hasGlobalLoudness = loudnessEnhancer != null
         activeSessions.values.forEach { s ->
             val dp = s.dpEngine
             if (dp != null && dp.hasControl()) {
@@ -543,7 +587,9 @@ class AudioEffectManager private constructor(private val context: Context) {
                     masterGainDb = masterGainDb,
                     preampDb = preampDb,
                     bassBoostPercent = bassBoostPercent,
-                    enabled = isEnabled
+                    enabled = isEnabled,
+                    overrideInputGainDb = if (hasGlobalLoudness || useSystemVolumeMode) split.dpInputGainDb else null,
+                    effectiveBoostDbForLimiter = if (hasGlobalLoudness || useSystemVolumeMode) split.effectiveBoostDb else null
                 )
             } else {
                 applyBandsToEqualizer(s.equalizer, bands)
@@ -563,7 +609,7 @@ class AudioEffectManager private constructor(private val context: Context) {
                 val hwCenterFreqHz = hwCenterFreqMilliHz / 1000f
 
                 val baseDb = interpolateGainAtFreq(hwCenterFreqHz, bands)
-                val targetDb = baseDb + (if (masterGainDb < 0f) masterGainDb else 0f)
+                val targetDb = baseDb + (if (!useSystemVolumeMode && masterGainDb < 0f) masterGainDb else 0f)
 
                 val targetMb = (targetDb * 100f).toInt().coerceIn(minRange, maxRange)
                 eq.setBandLevel(i.toShort(), targetMb.toShort())
@@ -587,13 +633,7 @@ class AudioEffectManager private constructor(private val context: Context) {
 
         if (isUsingGlobalDp()) {
             // Apply Bass Boost smoothly via DynamicsProcessing low-shelf so TikTok/YouTube always respond
-            globalDpEngine?.applyState(
-                bands = currentBands,
-                masterGainDb = masterGainDb,
-                preampDb = preampDb,
-                bassBoostPercent = bassBoostPercent,
-                enabled = isEnabled
-            )
+            applyGlobalDpState(enabled = isEnabled)
         } else {
             try {
                 bassBoost?.let {
@@ -606,6 +646,8 @@ class AudioEffectManager private constructor(private val context: Context) {
             }
         }
 
+        val split = currentSplitGain()
+        val hasGlobalLoudness = loudnessEnhancer != null
         activeSessions.values.forEach { s ->
             val dp = s.dpEngine
             if (dp != null && dp.hasControl()) {
@@ -614,7 +656,9 @@ class AudioEffectManager private constructor(private val context: Context) {
                     masterGainDb = masterGainDb,
                     preampDb = preampDb,
                     bassBoostPercent = bassBoostPercent,
-                    enabled = isEnabled
+                    enabled = isEnabled,
+                    overrideInputGainDb = if (hasGlobalLoudness || useSystemVolumeMode) split.dpInputGainDb else null,
+                    effectiveBoostDbForLimiter = if (hasGlobalLoudness || useSystemVolumeMode) split.effectiveBoostDb else null
                 )
             } else {
                 try {
@@ -654,22 +698,71 @@ class AudioEffectManager private constructor(private val context: Context) {
     }
 
     @Synchronized
-    fun setMasterGain(gainDb: Float) {
+    fun initSystemVolumeMode(enabled: Boolean) {
+        useSystemVolumeMode = enabled
+        _systemVolumeModeFlow.value = enabled
+        updateEngineLabel(dpActive = isUsingGlobalDp())
+    }
+
+    /**
+     * Toggles global STREAM_MUSIC volume mode for players like AIMP that bypass DP on session 0.
+     * When enabled, syncs the slider readout to the current hardware STREAM_MUSIC volume
+     * so there is NEVER a sudden volume jump.
+     */
+    @Synchronized
+    fun setSystemVolumeMode(enabled: Boolean): Float {
+        useSystemVolumeMode = enabled
+        _systemVolumeModeFlow.value = enabled
+        if (enabled) {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            if (am != null) {
+                val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                val currVol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                val syncedDb = DspCurveCalculator.streamVolumeIndexToGainDb(currVol, maxVol)
+                masterGainDb = syncedDb
+                _masterGainFlow.value = syncedDb
+                _statusInfo.value = _statusInfo.value.copy(masterGainDb = syncedDb)
+            }
+        }
+        applyGainToAllTargets(applyToSystemStream = false)
+        updateEngineLabel(dpActive = isUsingGlobalDp())
+        return masterGainDb
+    }
+
+    @Synchronized
+    fun setMasterGain(gainDb: Float, applyToSystemStream: Boolean = true) {
         val clamped = gainDb.coerceIn(-24f, 20f)
         masterGainDb = clamped
         _masterGainFlow.value = clamped
         _statusInfo.value = _statusInfo.value.copy(masterGainDb = clamped)
+        applyGainToAllTargets(applyToSystemStream = applyToSystemStream)
+    }
+
+    private fun applyGainToAllTargets(applyToSystemStream: Boolean) {
+        if (useSystemVolumeMode && applyToSystemStream && masterGainDb <= 0f) {
+            try {
+                val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                if (am != null) {
+                    val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                    val targetIdx = DspCurveCalculator.gainDbToStreamVolumeIndex(masterGainDb, maxVol)
+                    if (am.getStreamVolume(AudioManager.STREAM_MUSIC) != targetIdx) {
+                        am.setStreamVolume(AudioManager.STREAM_MUSIC, targetIdx, 0)
+                    }
+                }
+            } catch (e: Throwable) {
+                Log.w(TAG, "Failed to update STREAM_MUSIC volume: ${e.message}")
+            }
+        }
+
+        // Always update global LoudnessEnhancer(0) so boost works even when DP(0) is bypassed
+        ensureGlobalLoudnessEnhancer()
+
+        val split = currentSplitGain()
+        val hasGlobalLoudness = loudnessEnhancer != null
         if (isUsingGlobalDp()) {
-            globalDpEngine?.applyState(
-                bands = currentBands,
-                masterGainDb = masterGainDb,
-                preampDb = preampDb,
-                bassBoostPercent = bassBoostPercent,
-                enabled = isEnabled
-            )
+            applyGlobalDpState(enabled = isEnabled)
         } else {
             applyBandsToEqualizer(globalEqualizer, currentBands)
-            applyLoudnessToEnhancer(loudnessEnhancer)
         }
         activeSessions.values.forEach { s ->
             val dp = s.dpEngine
@@ -679,11 +772,13 @@ class AudioEffectManager private constructor(private val context: Context) {
                     masterGainDb = masterGainDb,
                     preampDb = preampDb,
                     bassBoostPercent = bassBoostPercent,
-                    enabled = isEnabled
+                    enabled = isEnabled,
+                    overrideInputGainDb = if (hasGlobalLoudness || useSystemVolumeMode) split.dpInputGainDb else null,
+                    effectiveBoostDbForLimiter = if (hasGlobalLoudness || useSystemVolumeMode) split.effectiveBoostDb else null
                 )
             } else {
                 applyBandsToEqualizer(s.equalizer, currentBands)
-                applyLoudnessToEnhancer(s.loudnessEnhancer)
+                applyLoudnessToEnhancer(s.loudnessEnhancer, isGlobal = false)
             }
         }
     }
@@ -691,31 +786,7 @@ class AudioEffectManager private constructor(private val context: Context) {
     @Synchronized
     fun setPreamp(preampDb: Float) {
         this.preampDb = preampDb.coerceIn(-12f, 12f)
-        if (isUsingGlobalDp()) {
-            globalDpEngine?.applyState(
-                bands = currentBands,
-                masterGainDb = masterGainDb,
-                preampDb = this.preampDb,
-                bassBoostPercent = bassBoostPercent,
-                enabled = isEnabled
-            )
-        } else {
-            applyLoudnessToEnhancer(loudnessEnhancer)
-        }
-        activeSessions.values.forEach { s ->
-            val dp = s.dpEngine
-            if (dp != null && dp.hasControl()) {
-                dp.applyState(
-                    bands = currentBands,
-                    masterGainDb = masterGainDb,
-                    preampDb = this.preampDb,
-                    bassBoostPercent = bassBoostPercent,
-                    enabled = isEnabled
-                )
-            } else {
-                applyLoudnessToEnhancer(s.loudnessEnhancer)
-            }
-        }
+        applyGainToAllTargets(applyToSystemStream = false)
     }
 
     @Synchronized
@@ -728,13 +799,26 @@ class AudioEffectManager private constructor(private val context: Context) {
         isPhaseInverted = inverted
     }
 
-    private fun applyLoudnessToEnhancer(enhancer: LoudnessEnhancer?) {
+    private fun applyLoudnessToEnhancer(
+        enhancer: LoudnessEnhancer?,
+        isGlobal: Boolean,
+        force: Boolean = false
+    ) {
         if (enhancer == null) return
         try {
-            val totalPositiveDb = (if (masterGainDb > 0f) masterGainDb else 0f) + (if (preampDb > 0f) preampDb else 0f)
-            val targetMb = (totalPositiveDb * 100f).toInt().coerceIn(0, 3000)
+            val targetMb = if (isGlobal || loudnessEnhancer == null) {
+                currentSplitGain().loudnessBoostMb.coerceIn(0, 3000)
+            } else {
+                // Global LoudnessEnhancer(0) already boosts the mix; keep per-session at 0 mB to avoid double-boost.
+                0
+            }
+            if (isGlobal && !force && lastGlobalLoudnessMb == targetMb) return
             enhancer.setTargetGain(targetMb)
+            if (isGlobal) {
+                lastGlobalLoudnessMb = targetMb
+            }
         } catch (e: Throwable) {
+            if (isGlobal) lastGlobalLoudnessMb = null
             Log.e(TAG, "Error setting target gain on LoudnessEnhancer: ${e.message}")
         }
     }
@@ -751,17 +835,23 @@ class AudioEffectManager private constructor(private val context: Context) {
             return
         }
 
+        val split = currentSplitGain()
+        val hasGlobalLoudness = loudnessEnhancer != null
         if (activeSessions.containsKey(sessionId)) {
             activeSessions[sessionId]?.let { s ->
                 val dp = s.dpEngine
                 if (dp != null && dp.hasControl()) {
-                    dp.applyState(currentBands, masterGainDb, preampDb, bassBoostPercent, isEnabled)
+                    dp.applyState(
+                        currentBands, masterGainDb, preampDb, bassBoostPercent, isEnabled,
+                        overrideInputGainDb = if (hasGlobalLoudness || useSystemVolumeMode) split.dpInputGainDb else null,
+                        effectiveBoostDbForLimiter = if (hasGlobalLoudness || useSystemVolumeMode) split.effectiveBoostDb else null
+                    )
                 } else {
                     s.equalizer?.let { applyBandsToEqualizer(it, currentBands) }
                     s.bassBoost?.let {
                         try { if (it.strengthSupported) it.setStrength((bassBoostPercent * 10).toShort()) } catch (_: Throwable) {}
                     }
-                    applyLoudnessToEnhancer(s.loudnessEnhancer)
+                    applyLoudnessToEnhancer(s.loudnessEnhancer, isGlobal = false)
                 }
                 s.virtualizer?.let {
                     try { if (it.strengthSupported) it.setStrength((virtualizerPercent * 10).toShort()) } catch (_: Throwable) {}
@@ -778,7 +868,9 @@ class AudioEffectManager private constructor(private val context: Context) {
                         masterGainDb = masterGainDb,
                         preampDb = preampDb,
                         bassBoostPercent = bassBoostPercent,
-                        enabled = isEnabled
+                        enabled = isEnabled,
+                        overrideInputGainDb = if (hasGlobalLoudness || useSystemVolumeMode) split.dpInputGainDb else null,
+                        effectiveBoostDbForLimiter = if (hasGlobalLoudness || useSystemVolumeMode) split.effectiveBoostDb else null
                     )
                 }
             } else {
@@ -807,7 +899,7 @@ class AudioEffectManager private constructor(private val context: Context) {
                 try {
                     le = LoudnessEnhancer(sessionId).apply {
                         enabled = isEnabled
-                        applyLoudnessToEnhancer(this)
+                        applyLoudnessToEnhancer(this, isGlobal = false)
                     }
                 } catch (e: Throwable) {
                     Log.w(TAG, "LoudnessEnhancer init warning for session $sessionId: ${e.message}")
@@ -876,10 +968,16 @@ class AudioEffectManager private constructor(private val context: Context) {
                 syncGlobalState()
             }
 
+            val split = currentSplitGain()
+            val hasGlobalLoudness = loudnessEnhancer != null
             activeSessions.values.forEach { s ->
                 val dp = s.dpEngine
                 if (dp != null && dp.hasControl()) {
-                    dp.applyState(currentBands, masterGainDb, preampDb, bassBoostPercent, isEnabled)
+                    dp.applyState(
+                        currentBands, masterGainDb, preampDb, bassBoostPercent, isEnabled,
+                        overrideInputGainDb = if (hasGlobalLoudness || useSystemVolumeMode) split.dpInputGainDb else null,
+                        effectiveBoostDbForLimiter = if (hasGlobalLoudness || useSystemVolumeMode) split.effectiveBoostDb else null
+                    )
                 } else {
                     s.equalizer?.let {
                         applyBandsToEqualizer(it, currentBands)
@@ -892,7 +990,7 @@ class AudioEffectManager private constructor(private val context: Context) {
                         } catch (_: Throwable) {}
                     }
                     s.loudnessEnhancer?.let {
-                        applyLoudnessToEnhancer(it)
+                        applyLoudnessToEnhancer(it, isGlobal = false)
                         try { it.enabled = isEnabled } catch (_: Throwable) {}
                     }
                 }

@@ -236,7 +236,9 @@ fun EqualizerMainScreen(viewModel: EqualizerViewModel) {
                         attachedApps = uiState.attachedApps,
                         activeEngineLabel = uiState.activeEngineLabel,
                         hasGlobalControl = uiState.hasGlobalControl,
+                        useSystemVolumeMode = uiState.useSystemVolumeMode,
                         isLocked = uiState.isControlsLocked,
+                        onToggleSystemVolumeMode = { viewModel.toggleSystemVolumeMode(it) },
                         onRebindSessions = { viewModel.rebindSessions() }
                     )
                 }

@@ -210,12 +210,13 @@ class EqualizerService : Service() {
             EqMode.ULTRA_40_BAND -> "40 пол."
         }
 
+        audioManager.initSystemVolumeMode(repository.loadSystemVolumeMode())
         audioManager.setEnabled(savedEnabled)
         audioManager.applyBands(bands)
         audioManager.setBassBoost(bassBoost)
         audioManager.setVirtualizer(virtualizer)
         audioManager.setPreamp(preamp)
-        audioManager.setMasterGain(masterGain)
+        audioManager.setMasterGain(masterGain, applyToSystemStream = false)
         audioManager.setPhaseShift(phaseShift)
         audioManager.setPhaseInvert(phaseInverted)
         audioManager.updateShadeStatus(

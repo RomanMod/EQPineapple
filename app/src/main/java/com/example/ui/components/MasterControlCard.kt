@@ -78,7 +78,9 @@ fun MasterControlCard(
     attachedApps: List<String> = emptyList(),
     activeEngineLabel: String = "",
     hasGlobalControl: Boolean = true,
+    useSystemVolumeMode: Boolean = false,
     isLocked: Boolean = false,
+    onToggleSystemVolumeMode: (Boolean) -> Unit = {},
     onRebindSessions: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -416,6 +418,73 @@ fun MasterControlCard(
                     onClick = { onNudgeMasterGain(+3f) },
                     testTag = "master_plus_3"
                 )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Global System Volume Mode Toggle (ensures -24..0 dB works even on AIMP OpenSL ES / AAudio)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (useSystemVolumeMode) NeonCyan.copy(alpha = 0.12f) else StudioSurfaceVariant)
+                    .border(
+                        width = 1.dp,
+                        color = if (useSystemVolumeMode) NeonCyan.copy(alpha = 0.65f) else StudioCardBorder,
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                    .clickable { onToggleSystemVolumeMode(!useSystemVolumeMode) }
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                    .testTag("system_volume_mode_toggle"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .padding(end = 10.dp)
+                ) {
+                    Text(
+                        text = "Общий поток системы (AIMP)",
+                        color = if (useSystemVolumeMode) NeonCyan else TextPrimary,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = if (useSystemVolumeMode) {
+                            "-24..0 dB: громкость телефона • +dB: Loudness(0)"
+                        } else {
+                            "+dB: Loudness(0) • -dB: движок DSP"
+                        },
+                        color = TextTertiary,
+                        fontSize = 10.sp,
+                        maxLines = 1
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (useSystemVolumeMode) NeonCyan.copy(alpha = 0.22f) else StudioBackground)
+                        .border(
+                            width = 1.dp,
+                            color = if (useSystemVolumeMode) NeonCyan else StudioCardBorder,
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (useSystemVolumeMode) "ВКЛ" else "ВЫКЛ",
+                        color = if (useSystemVolumeMode) NeonCyan else TextSecondary,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
         }
 

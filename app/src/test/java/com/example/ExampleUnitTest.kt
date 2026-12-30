@@ -96,4 +96,39 @@ class ExampleUnitTest {
     assertEquals(-24f, DspCurveCalculator.computeTotalInputGainDb(-24f, -12f), 0.001f)
     assertEquals(3f, DspCurveCalculator.computeTotalInputGainDb(5f, -2f), 0.001f)
   }
+
+  @Test
+  fun `verify global split gain prevents double boosting and double attenuation`() {
+    // DSP mode: positive boost goes exclusively to LoudnessEnhancer(0), DP stays at 0 dB
+    val boostSplit = DspCurveCalculator.computeGlobalSplitGain(8f, 2f, useSystemVolumeMode = false)
+    assertEquals(0f, boostSplit.dpInputGainDb, 0.001f)
+    assertEquals(1000, boostSplit.loudnessBoostMb)
+    assertEquals(10f, boostSplit.effectiveBoostDb, 0.001f)
+
+    // DSP mode: negative attenuation goes exclusively to DP, LoudnessEnhancer stays at 0 mB
+    val cutSplit = DspCurveCalculator.computeGlobalSplitGain(-10f, 0f, useSystemVolumeMode = false)
+    assertEquals(-10f, cutSplit.dpInputGainDb, 0.001f)
+    assertEquals(0, cutSplit.loudnessBoostMb)
+    assertEquals(0f, cutSplit.effectiveBoostDb, 0.001f)
+
+    // System volume mode: masterGain <= 0 dB is handled by STREAM_MUSIC, so DP stays at 0 dB
+    val sysCutSplit = DspCurveCalculator.computeGlobalSplitGain(-12f, 0f, useSystemVolumeMode = true)
+    assertEquals(0f, sysCutSplit.dpInputGainDb, 0.001f)
+    assertEquals(0, sysCutSplit.loudnessBoostMb)
+
+    // System volume mode: positive masterGain boosts via LoudnessEnhancer(0)
+    val sysBoostSplit = DspCurveCalculator.computeGlobalSplitGain(6f, 0f, useSystemVolumeMode = true)
+    assertEquals(0f, sysBoostSplit.dpInputGainDb, 0.001f)
+    assertEquals(600, sysBoostSplit.loudnessBoostMb)
+  }
+
+  @Test
+  fun `verify STREAM_MUSIC volume mapping round trip`() {
+    assertEquals(0, DspCurveCalculator.gainDbToStreamVolumeIndex(-24f, 15))
+    assertEquals(15, DspCurveCalculator.gainDbToStreamVolumeIndex(0f, 15))
+    assertEquals(8, DspCurveCalculator.gainDbToStreamVolumeIndex(-12f, 15))
+    assertEquals(-24f, DspCurveCalculator.streamVolumeIndexToGainDb(0, 15), 0.001f)
+    assertEquals(0f, DspCurveCalculator.streamVolumeIndexToGainDb(15, 15), 0.001f)
+    assertEquals(-12f, DspCurveCalculator.streamVolumeIndexToGainDb(8, 16), 0.001f)
+  }
 }

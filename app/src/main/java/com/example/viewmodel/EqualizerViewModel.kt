@@ -67,6 +67,7 @@ data class EqualizerUiState(
     val isCurveMonitorCollapsed: Boolean = false,
     val curveMonitorHeightDp: Float = 130f,
     val isOverlayEnabled: Boolean = false,
+    val useSystemVolumeMode: Boolean = false,
     val isControlsLocked: Boolean = false,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false
@@ -202,6 +203,7 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
         val monitorCollapsed = repository.loadCurveMonitorCollapsed()
         val monitorHeightDp = repository.loadCurveMonitorHeightDp()
         val overlayEnabled = repository.loadFloatingOverlayEnabled()
+        val systemVolumeMode = repository.loadSystemVolumeMode()
         val controlsLocked = repository.loadControlsLocked()
 
         _uiState.update {
@@ -228,6 +230,7 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
                 isCurveMonitorCollapsed = monitorCollapsed,
                 curveMonitorHeightDp = monitorHeightDp,
                 isOverlayEnabled = overlayEnabled,
+                useSystemVolumeMode = systemVolumeMode,
                 isControlsLocked = controlsLocked
             )
         }
@@ -235,12 +238,13 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
         val activeBands = if (mode == EqMode.ULTRA_40_BAND) bands40 else bands16
 
         // Apply loaded parameters to hardware audio effects
+        audioManager.initSystemVolumeMode(systemVolumeMode)
         audioManager.setEnabled(isEnabled)
         audioManager.applyBands(activeBands)
         audioManager.setBassBoost(bassBoost)
         audioManager.setVirtualizer(virtualizer)
         audioManager.setPreamp(preamp)
-        audioManager.setMasterGain(masterGain)
+        audioManager.setMasterGain(masterGain, applyToSystemStream = false)
         audioManager.setPhaseShift(phaseShift)
         audioManager.setPhaseInvert(phaseInverted)
         syncShadeStatus()
@@ -326,6 +330,18 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
         val next = !_uiState.value.isControlsLocked
         _uiState.update { it.copy(isControlsLocked = next) }
         repository.saveControlsLocked(next)
+    }
+
+    fun toggleSystemVolumeMode(enabled: Boolean) {
+        val syncedGainDb = audioManager.setSystemVolumeMode(enabled)
+        _uiState.update {
+            it.copy(
+                useSystemVolumeMode = enabled,
+                masterGainDb = syncedGainDb
+            )
+        }
+        repository.saveSystemVolumeMode(enabled)
+        saveState()
     }
 
     private fun captureSnapshot(s: EqualizerUiState = _uiState.value) = EqHistorySnapshot(

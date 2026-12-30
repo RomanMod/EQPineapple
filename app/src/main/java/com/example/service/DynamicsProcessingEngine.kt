@@ -5,6 +5,7 @@ import android.os.Build
 import android.util.Log
 import androidx.annotation.RequiresApi
 import com.example.model.EqBand
+import kotlin.math.abs
 
 /**
  * Modern Android 9+ (API 28–36) multi-band equalizer + preamp + master gain + limiter engine.
@@ -30,10 +31,16 @@ class DynamicsProcessingEngine private constructor(
         true
     }
 
+    private var lastInputGainDb: Float? = null
+    private var lastBandGains: FloatArray? = null
+    private var lastLimiterEnabled: Boolean? = null
+    private var lastEnabled: Boolean? = null
+
     init {
         try {
             effect.setControlStatusListener { _, hasControl ->
                 controlGranted = hasControl
+                if (!hasControl) invalidateCache()
                 Log.d(TAG, "DynamicsProcessing (session=$sessionId) control=$hasControl")
                 onControlChanged(hasControl)
             }
@@ -43,12 +50,20 @@ class DynamicsProcessingEngine private constructor(
 
         try {
             effect.setEnableStatusListener { _, enabled ->
+                if (!enabled) lastEnabled = false
                 Log.d(TAG, "DynamicsProcessing (session=$sessionId) enabled=$enabled")
                 onEnableChanged(enabled)
             }
         } catch (e: Throwable) {
             Log.w(TAG, "setEnableStatusListener warning: ${e.message}")
         }
+    }
+
+    private fun invalidateCache() {
+        lastInputGainDb = null
+        lastBandGains = null
+        lastLimiterEnabled = null
+        lastEnabled = null
     }
 
     fun hasControl(): Boolean {
@@ -85,47 +100,74 @@ class DynamicsProcessingEngine private constructor(
         masterGainDb: Float,
         preampDb: Float,
         bassBoostPercent: Int,
-        enabled: Boolean
+        enabled: Boolean,
+        overrideInputGainDb: Float? = null,
+        effectiveBoostDbForLimiter: Float? = null,
+        force: Boolean = false
     ): Boolean {
         return try {
-            val totalInputGainDb = DspCurveCalculator.computeTotalInputGainDb(masterGainDb, preampDb)
-            effect.setInputGainAllChannelsTo(totalInputGainDb)
+            val totalInputGainDb = (overrideInputGainDb ?: DspCurveCalculator.computeTotalInputGainDb(masterGainDb, preampDb))
+                .coerceIn(-24f, 20f)
+            val prevInput = lastInputGainDb
+            if (force || prevInput == null || abs(prevInput - totalInputGainDb) > 0.001f) {
+                effect.setInputGainAllChannelsTo(totalInputGainDb)
+                lastInputGainDb = totalInputGainDb
+            }
 
             val bandGains = DspCurveCalculator.computeDpBandGains(
                 cutoffs = cutoffs,
                 bands = bands,
                 bassBoostPercent = bassBoostPercent
             )
-            val preEq = DynamicsProcessing.Eq(true, true, bandCount)
-            for (i in 0 until bandCount) {
-                preEq.setBand(
-                    i,
-                    DynamicsProcessing.EqBand(true, cutoffs[i], bandGains[i])
-                )
+            if (force || !gainsEqual(lastBandGains, bandGains)) {
+                val preEq = DynamicsProcessing.Eq(true, true, bandCount)
+                for (i in 0 until bandCount) {
+                    preEq.setBand(
+                        i,
+                        DynamicsProcessing.EqBand(true, cutoffs[i], bandGains[i])
+                    )
+                }
+                effect.setPreEqAllChannelsTo(preEq)
+                lastBandGains = bandGains
             }
-            effect.setPreEqAllChannelsTo(preEq)
 
-            // Activate gentle peak limiter when user boosts gain or bass to avoid clipping on TikTok/YouTube
+            // Activate gentle peak limiter when user boosts gain (even via LoudnessEnhancer) or bass
             val maxBandBoost = bandGains.maxOrNull() ?: 0f
-            val shouldLimit = totalInputGainDb > 0.5f || maxBandBoost > 3f
-            val limiter = DynamicsProcessing.Limiter(
-                true,       // inUse
-                shouldLimit,// enabled
-                0,          // linkGroup (stereo linked so image doesn't shift)
-                2f,         // attackTime ms
-                60f,        // releaseTime ms
-                10f,        // ratio
-                -0.5f,      // threshold dB
-                0f          // postGain dB
-            )
-            effect.setLimiterAllChannelsTo(limiter)
+            val boostCheckDb = effectiveBoostDbForLimiter ?: totalInputGainDb
+            val shouldLimit = boostCheckDb > 0.5f || maxBandBoost > 3f
+            if (force || lastLimiterEnabled != shouldLimit) {
+                val limiter = DynamicsProcessing.Limiter(
+                    true,       // inUse
+                    shouldLimit,// enabled
+                    0,          // linkGroup (stereo linked so image doesn't shift)
+                    2f,         // attackTime ms
+                    60f,        // releaseTime ms
+                    10f,        // ratio
+                    -0.5f,      // threshold dB
+                    0f          // postGain dB
+                )
+                effect.setLimiterAllChannelsTo(limiter)
+                lastLimiterEnabled = shouldLimit
+            }
 
-            effect.enabled = enabled
+            if (force || lastEnabled != enabled) {
+                effect.enabled = enabled
+                lastEnabled = enabled
+            }
             true
         } catch (e: Throwable) {
+            invalidateCache()
             Log.e(TAG, "Failed to apply DynamicsProcessing state (session=$sessionId): ${e.message}")
             false
         }
+    }
+
+    private fun gainsEqual(a: FloatArray?, b: FloatArray): Boolean {
+        if (a == null || a.size != b.size) return false
+        for (i in a.indices) {
+            if (abs(a[i] - b[i]) > 0.001f) return false
+        }
+        return true
     }
 
     fun release() {

@@ -109,4 +109,62 @@ object DspCurveCalculator {
     fun computeTotalInputGainDb(masterGainDb: Float, preampDb: Float): Float {
         return (masterGainDb + preampDb).coerceIn(-24f, 20f)
     }
+
+    /**
+     * Splits requested gain across DynamicsProcessing (attenuation <= 0 dB) and
+     * global LoudnessEnhancer(0) (positive boost >= 0 dB) to prevent double-boosting
+     * while ensuring boost works even when players like AIMP bypass DP on session 0.
+     */
+    data class SplitGain(
+        val dpInputGainDb: Float,
+        val loudnessBoostMb: Int,
+        val effectiveBoostDb: Float
+    )
+
+    fun computeGlobalSplitGain(
+        masterGainDb: Float,
+        preampDb: Float,
+        useSystemVolumeMode: Boolean
+    ): SplitGain {
+        val remainingGainDb = if (useSystemVolumeMode) {
+            // In system volume mode, masterGainDb <= 0 dB is handled by STREAM_MUSIC directly.
+            (masterGainDb.coerceAtLeast(0f) + preampDb).coerceIn(-24f, 20f)
+        } else {
+            computeTotalInputGainDb(masterGainDb, preampDb)
+        }
+
+        return if (remainingGainDb >= 0f) {
+            SplitGain(
+                dpInputGainDb = 0f,
+                loudnessBoostMb = (remainingGainDb * 100f).toInt().coerceIn(0, 2000),
+                effectiveBoostDb = remainingGainDb
+            )
+        } else {
+            SplitGain(
+                dpInputGainDb = remainingGainDb,
+                loudnessBoostMb = 0,
+                effectiveBoostDb = 0f
+            )
+        }
+    }
+
+    /**
+     * Maps master gain in [-24..0] dB to Android STREAM_MUSIC index [0..maxVolume].
+     */
+    fun gainDbToStreamVolumeIndex(gainDb: Float, maxVolume: Int): Int {
+        if (maxVolume <= 0) return 0
+        val ratio = ((gainDb.coerceIn(-24f, 0f) + 24f) / 24f).coerceIn(0f, 1f)
+        return Math.round(ratio * maxVolume).coerceIn(0, maxVolume)
+    }
+
+    /**
+     * Maps Android STREAM_MUSIC index [0..maxVolume] to [-24..0] dB (0.5 dB step)
+     * so turning on system volume mode never causes a sudden volume jump.
+     */
+    fun streamVolumeIndexToGainDb(volume: Int, maxVolume: Int): Float {
+        if (maxVolume <= 0) return 0f
+        val ratio = (volume.toFloat() / maxVolume.toFloat()).coerceIn(0f, 1f)
+        val rawDb = -24f * (1f - ratio)
+        return (Math.round(rawDb * 2f) / 2f).coerceIn(-24f, 0f)
+    }
 }

@@ -220,4 +220,10 @@ class PresetRepository(context: Context) {
     }
 
     fun loadControlsLocked(): Boolean = prefs.getBoolean("controls_locked", false)
+
+    fun saveSystemVolumeMode(enabled: Boolean) {
+        prefs.edit().putBoolean("system_volume_mode", enabled).apply()
+    }
+
+    fun loadSystemVolumeMode(): Boolean = prefs.getBoolean("system_volume_mode", false)
 }

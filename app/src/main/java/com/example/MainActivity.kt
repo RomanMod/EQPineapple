@@ -341,6 +341,7 @@ fun EqualizerMainScreen(viewModel: EqualizerViewModel) {
                 Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                     FloatingOverlayToggleCard(
                         isOverlayEnabled = uiState.isOverlayEnabled,
+                        overlayStyle = uiState.overlayStyle,
                         onToggleOverlay = { enable ->
                             if (enable && !FloatingVolumeOverlay.canDrawOverlays(context)) {
                                 try {
@@ -357,6 +358,9 @@ fun EqualizerMainScreen(viewModel: EqualizerViewModel) {
                             } else {
                                 viewModel.setOverlayEnabled(enable)
                             }
+                        },
+                        onSelectStyle = { style ->
+                            viewModel.setOverlayStyle(style)
                         }
                     )
                 }

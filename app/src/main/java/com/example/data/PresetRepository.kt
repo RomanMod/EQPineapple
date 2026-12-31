@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import com.example.model.EqBand
 import com.example.model.EqMode
 import com.example.model.EqPreset
+import com.example.model.OverlayStyle
 import com.example.model.createDefaultBands
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
@@ -214,6 +215,19 @@ class PresetRepository(context: Context) {
     }
 
     fun loadFloatingOverlayEnabled(): Boolean = prefs.getBoolean("floating_overlay_enabled", false)
+
+    fun saveFloatingOverlayStyle(style: OverlayStyle) {
+        prefs.edit().putString("floating_overlay_style", style.name).apply()
+    }
+
+    fun loadFloatingOverlayStyle(): OverlayStyle {
+        val raw = prefs.getString("floating_overlay_style", OverlayStyle.FULL.name)
+        return try {
+            OverlayStyle.valueOf(raw ?: OverlayStyle.FULL.name)
+        } catch (_: Throwable) {
+            OverlayStyle.FULL
+        }
+    }
 
     fun saveControlsLocked(locked: Boolean) {
         prefs.edit().putBoolean("controls_locked", locked).apply()

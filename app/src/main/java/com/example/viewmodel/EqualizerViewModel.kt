@@ -8,6 +8,7 @@ import com.example.model.BandCategory
 import com.example.model.EqBand
 import com.example.model.EqMode
 import com.example.model.EqPreset
+import com.example.model.OverlayStyle
 import com.example.model.SimpleBandType
 import com.example.model.create40Bands
 import com.example.model.createDefaultBands
@@ -67,6 +68,7 @@ data class EqualizerUiState(
     val isCurveMonitorCollapsed: Boolean = false,
     val curveMonitorHeightDp: Float = 130f,
     val isOverlayEnabled: Boolean = false,
+    val overlayStyle: OverlayStyle = OverlayStyle.FULL,
     val useSystemVolumeMode: Boolean = false,
     val isControlsLocked: Boolean = false,
     val canUndo: Boolean = false,
@@ -203,6 +205,7 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
         val monitorCollapsed = repository.loadCurveMonitorCollapsed()
         val monitorHeightDp = repository.loadCurveMonitorHeightDp()
         val overlayEnabled = repository.loadFloatingOverlayEnabled()
+        val overlayStyle = repository.loadFloatingOverlayStyle()
         val systemVolumeMode = repository.loadSystemVolumeMode()
         val controlsLocked = repository.loadControlsLocked()
 
@@ -230,6 +233,7 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
                 isCurveMonitorCollapsed = monitorCollapsed,
                 curveMonitorHeightDp = monitorHeightDp,
                 isOverlayEnabled = overlayEnabled,
+                overlayStyle = overlayStyle,
                 useSystemVolumeMode = systemVolumeMode,
                 isControlsLocked = controlsLocked
             )
@@ -323,6 +327,14 @@ class EqualizerViewModel(application: Application) : AndroidViewModel(applicatio
         repository.saveFloatingOverlayEnabled(enabled)
         try {
             EqualizerService.setOverlayVisible(getApplication(), enabled)
+        } catch (_: Throwable) {}
+    }
+
+    fun setOverlayStyle(style: OverlayStyle) {
+        _uiState.update { it.copy(overlayStyle = style) }
+        repository.saveFloatingOverlayStyle(style)
+        try {
+            EqualizerService.setOverlayStyle(getApplication(), style)
         } catch (_: Throwable) {}
     }
 

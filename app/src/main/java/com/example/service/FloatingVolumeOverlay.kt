@@ -2,12 +2,17 @@ package com.example.service
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorFilter
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.ClipDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.os.Build
@@ -24,19 +29,19 @@ import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
 import com.example.R
+import com.example.model.OverlayStyle
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Ultra-compact draggable floating mini-window over other apps (TikTok, YouTube, Spotify, games)
- * featuring a large draggable header with dB readout (non-clickable to prevent accidental jumps),
- * inline -1 / SeekBar / +1 volume control, and collapse-to-bubble mode.
+ * Ultra-compact (~132 dp wide) Space Gray draggable floating mini-window over other apps
+ * featuring a clean drag header, inline -1 / SeekBar / +1 control with a numeric-only
+ * gain pill directly on the slider thumb, and collapse-to-bubble mode.
  * Built with native Views for maximum stability across API 24–36.
  */
 class FloatingVolumeOverlay(
     private val context: Context,
-    private val onGainChanged: (Float) -> Unit,
-    private val onCloseRequested: () -> Unit
+    private val onGainChanged: (Float) -> Unit
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val prefs = context.getSharedPreferences("pro_eq_prefs", Context.MODE_PRIVATE)
@@ -49,13 +54,15 @@ class FloatingVolumeOverlay(
     private var bubbleStrokeBg: GradientDrawable? = null
 
     private var statusDotBg: GradientDrawable? = null
-    private var gainBadge: TextView? = null
+    private var thumbBadge: ThumbBadgeDrawable? = null
     private var gainSeekBar: SeekBar? = null
+    private var valueReadout: TextView? = null
     private var minusBtn: TextView? = null
     private var plusBtn: TextView? = null
     private var panelBorderBg: GradientDrawable? = null
 
     private var isCollapsedToBubble = false
+    private var currentStyle: OverlayStyle = OverlayStyle.FULL
     private var currentGainDb = 0f
     private var currentEnabled = true
     private var isUserSeeking = false
@@ -64,13 +71,26 @@ class FloatingVolumeOverlay(
     val isShowing: Boolean
         get() = rootView != null
 
-    fun show(gainDb: Float, enabled: Boolean) {
+    fun setStyle(style: OverlayStyle) {
+        if (currentStyle == style) return
+        currentStyle = style
+        if (rootView != null) {
+            applyOverlayStyle()
+            updateState(currentGainDb, currentEnabled)
+            clampToScreenBounds(useTargetSize = true)
+        }
+    }
+
+    fun show(gainDb: Float, enabled: Boolean, style: OverlayStyle = currentStyle) {
         currentGainDb = gainDb.coerceIn(MIN_DB, MAX_DB)
         currentEnabled = enabled
+        currentStyle = style
 
         if (!canDrawOverlays(context)) return
         if (rootView != null) {
+            applyOverlayStyle()
             updateState(currentGainDb, currentEnabled)
+            clampToScreenBounds(useTargetSize = true)
             return
         }
 
@@ -105,13 +125,14 @@ class FloatingVolumeOverlay(
         container.addView(panel)
 
         isCollapsedToBubble = prefs.getBoolean(KEY_OVERLAY_COLLAPSED, false)
+        applyOverlayStyle()
         applyModeVisibility()
 
         try {
             windowManager.addView(container, params)
             rootView = container
             layoutParams = params
-            clampToScreenBounds()
+            clampToScreenBounds(useTargetSize = true)
             updateState(currentGainDb, currentEnabled)
         } catch (_: Throwable) {
             rootView = null
@@ -128,6 +149,15 @@ class FloatingVolumeOverlay(
         layoutParams = null
         expandedPanel = null
         bubbleView = null
+        bubbleLabel = null
+        bubbleStrokeBg = null
+        statusDotBg = null
+        thumbBadge = null
+        gainSeekBar = null
+        valueReadout = null
+        minusBtn = null
+        plusBtn = null
+        panelBorderBg = null
         lastAppliedAccent = null
     }
 
@@ -136,7 +166,7 @@ class FloatingVolumeOverlay(
         currentEnabled = enabled
 
         val accent = accentColorFor(currentGainDb, currentEnabled)
-        val formatted = formatDb(currentGainDb)
+        val numText = formatNumberOnly(currentGainDb)
 
         statusDotBg?.setColor(if (currentEnabled) COLOR_SILVER_LIGHT else COLOR_DISABLED)
 
@@ -145,26 +175,23 @@ class FloatingVolumeOverlay(
             adjustAlpha(COLOR_BORDER_STRONG, if (currentEnabled) 0.85f else 0.45f)
         )
 
-        gainBadge?.apply {
-            text = formatted
-            setTextColor(accent)
-            background = roundedRect(
-                fillColor = adjustAlpha(COLOR_SURFACE_VARIANT, if (currentEnabled) 0.9f else 0.55f),
-                strokeColor = adjustAlpha(COLOR_BORDER_STRONG, if (currentEnabled) 0.7f else 0.35f),
-                strokeWidthPx = dp(0.8f),
-                radiusPx = dp(6)
-            )
-        }
-
         gainSeekBar?.apply {
             isEnabled = currentEnabled
             if (!isUserSeeking) {
                 progress = dbToProgress(currentGainDb)
             }
             if (lastAppliedAccent != accent) {
-                applySeekBarColors(this, accent)
+                applySeekBarColors(this, accent, numText)
                 lastAppliedAccent = accent
+            } else {
+                thumbBadge?.update(numText, accent, currentEnabled)
+                invalidate()
             }
+        }
+
+        valueReadout?.apply {
+            text = if (currentEnabled) numText else "OFF"
+            setTextColor(accent)
         }
 
         listOf(minusBtn, plusBtn).forEach { btn ->
@@ -180,7 +207,7 @@ class FloatingVolumeOverlay(
             adjustAlpha(COLOR_BORDER_STRONG, if (currentEnabled) 0.85f else 0.45f)
         )
         bubbleLabel?.apply {
-            text = if (currentEnabled) formatDbShort(currentGainDb) else "OFF"
+            text = if (currentEnabled) numText else "OFF"
             setTextColor(if (currentEnabled) COLOR_TEXT_PRIMARY else COLOR_DISABLED)
         }
     }
@@ -193,6 +220,44 @@ class FloatingVolumeOverlay(
         bubbleView?.visibility = if (isCollapsedToBubble) View.VISIBLE else View.GONE
         expandedPanel?.visibility = if (isCollapsedToBubble) View.GONE else View.VISIBLE
         prefs.edit().putBoolean(KEY_OVERLAY_COLLAPSED, isCollapsedToBubble).apply()
+    }
+
+    private fun applyOverlayStyle() {
+        val showSlider = currentStyle != OverlayStyle.BUTTONS_ONLY
+        val showButtons = currentStyle != OverlayStyle.SLIDER_ONLY
+        val isButtonsOnly = currentStyle == OverlayStyle.BUTTONS_ONLY
+
+        val targetWidthPx = dp(
+            if (isButtonsOnly) PANEL_WIDTH_BUTTONS_DP else PANEL_WIDTH_FULL_DP
+        )
+        expandedPanel?.let { panel ->
+            val lp = panel.layoutParams
+            if (lp != null && lp.width != targetWidthPx) {
+                lp.width = targetWidthPx
+                panel.layoutParams = lp
+            }
+            panel.requestLayout()
+        }
+
+        gainSeekBar?.visibility = if (showSlider) View.VISIBLE else View.GONE
+        valueReadout?.visibility = if (isButtonsOnly) View.VISIBLE else View.GONE
+
+        minusBtn?.apply {
+            visibility = if (showButtons) View.VISIBLE else View.GONE
+            layoutParams = if (isButtonsOnly) {
+                LinearLayout.LayoutParams(0, dp(30), 1f).apply { marginEnd = dp(3) }
+            } else {
+                LinearLayout.LayoutParams(dp(24), dp(28)).apply { marginEnd = dp(2) }
+            }
+        }
+        plusBtn?.apply {
+            visibility = if (showButtons) View.VISIBLE else View.GONE
+            layoutParams = if (isButtonsOnly) {
+                LinearLayout.LayoutParams(0, dp(30), 1f).apply { marginStart = dp(3) }
+            } else {
+                LinearLayout.LayoutParams(dp(24), dp(28)).apply { marginStart = dp(2) }
+            }
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -224,7 +289,7 @@ class FloatingVolumeOverlay(
                 layoutParams = LinearLayout.LayoutParams(dp(19), dp(19))
             }
             val label = TextView(context).apply {
-                text = "0dB"
+                text = "0"
                 setTextColor(COLOR_TEXT_PRIMARY)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
                 typeface = Typeface.DEFAULT_BOLD
@@ -265,60 +330,44 @@ class FloatingVolumeOverlay(
         val panel = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             background = bg
-            layoutParams = LinearLayout.LayoutParams(dp(PANEL_WIDTH_DP), LinearLayout.LayoutParams.WRAP_CONTENT)
-            setPadding(dp(7), dp(6), dp(7), dp(6))
-            elevation = dp(12).toFloat()
+            layoutParams = LinearLayout.LayoutParams(dp(PANEL_WIDTH_FULL_DP), LinearLayout.LayoutParams.WRAP_CONTENT)
+            setPadding(dp(4), dp(5), dp(4), dp(5))
+            elevation = dp(8).toFloat()
         }
 
-        // Row 1: Generous draggable header (no tap-to-reset on dB badge to avoid sudden volume jumps)
+        // Row 1: Pure compact draggable header: [●] [━━ grip ━━] [—] [×]
         val headerRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(28)
+            minimumHeight = dp(24)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
-            setPadding(dp(2), 0, 0, dp(4))
+            setPadding(dp(3), 0, 0, dp(3))
         }
 
-        val dotBg = roundedRect(COLOR_SILVER_LIGHT, COLOR_SILVER_LIGHT, 0, dp(4))
+        val dotBg = roundedRect(COLOR_SILVER_LIGHT, COLOR_SILVER_LIGHT, 0, dp(3))
         statusDotBg = dotBg
         val dot = View(context).apply {
             background = dotBg
             isClickable = false
-            layoutParams = LinearLayout.LayoutParams(dp(7), dp(7)).apply {
-                marginEnd = dp(6)
+            layoutParams = LinearLayout.LayoutParams(dp(6), dp(6)).apply {
+                marginEnd = dp(4)
             }
         }
 
-        val badge = TextView(context).apply {
-            text = "0 dB"
-            setTextColor(COLOR_TEXT_PRIMARY)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            maxLines = 1
-            isClickable = false
-            setPadding(dp(7), dp(2), dp(7), dp(2))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        }
-        gainBadge = badge
-
-        // Wide draggable grip zone between the dB readout and window buttons
+        // Wide draggable grip zone spanning the center of the top row
         val dragZone = FrameLayout(context).apply {
             isClickable = false
-            layoutParams = LinearLayout.LayoutParams(0, dp(26), 1f).apply {
-                marginStart = dp(6)
-                marginEnd = dp(6)
+            layoutParams = LinearLayout.LayoutParams(0, dp(22), 1f).apply {
+                marginStart = dp(4)
+                marginEnd = dp(4)
             }
         }
         val dragGrip = View(context).apply {
             background = roundedRect(adjustAlpha(COLOR_TEXT_SECONDARY, 0.45f), 0, 0, dp(2))
-            layoutParams = FrameLayout.LayoutParams(dp(28), dp(3)).apply {
+            layoutParams = FrameLayout.LayoutParams(dp(24), dp(3)).apply {
                 gravity = Gravity.CENTER
             }
         }
@@ -329,19 +378,14 @@ class FloatingVolumeOverlay(
             applyModeVisibility()
             clampToScreenBounds()
         }
-        val closeBtn = buildIconTextButton("×", COLOR_TEXT_SECONDARY, marginStartDp = 5) {
-            onCloseRequested()
-        }
 
         headerRow.addView(dot)
-        headerRow.addView(badge)
         headerRow.addView(dragZone)
         headerRow.addView(minBtn)
-        headerRow.addView(closeBtn)
 
         attachDragListener(headerRow, params, container, onTap = null)
 
-        // Row 2: Single-row compact volume control: [-1] [==== SeekBar ====] [+1]
+        // Row 2: Ultra-compact single-row control: [-1] [==[ 0 ]==] [+1]
         val sliderRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -351,10 +395,10 @@ class FloatingVolumeOverlay(
             )
         }
 
-        val mBtn = buildSideStepButton("-1", COLOR_TEXT_PRIMARY, marginEndDp = 3) {
+        val mBtn = buildSideStepButton("-1", COLOR_TEXT_PRIMARY, marginEndDp = 2) {
             onGainChanged((currentGainDb - 1f).coerceIn(MIN_DB, MAX_DB))
         }
-        val pBtn = buildSideStepButton("+1", COLOR_TEXT_PRIMARY, marginStartDp = 3) {
+        val pBtn = buildSideStepButton("+1", COLOR_TEXT_PRIMARY, marginStartDp = 2) {
             onGainChanged((currentGainDb + 1f).coerceIn(MIN_DB, MAX_DB))
         }
         minusBtn = mBtn
@@ -363,21 +407,25 @@ class FloatingVolumeOverlay(
         val seekBar = SeekBar(context).apply {
             max = SEEK_MAX
             progress = dbToProgress(currentGainDb)
-            minimumHeight = dp(38)
+            minimumHeight = dp(30)
             layoutParams = LinearLayout.LayoutParams(
                 0,
-                dp(38),
+                dp(30),
                 1f
             )
-            setPadding(dp(11), dp(8), dp(11), dp(8))
+            setPadding(dp(12), 0, dp(12), 0)
             splitTrack = false
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                     if (!fromUser) return
                     val db = progressToDb(progress)
                     currentGainDb = db
-                    gainBadge?.text = formatDb(db)
-                    bubbleLabel?.text = if (currentEnabled) formatDbShort(db) else "OFF"
+                    val numText = formatNumberOnly(db)
+                    val accent = accentColorFor(db, currentEnabled)
+                    thumbBadge?.update(numText, accent, currentEnabled)
+                    sb?.invalidate()
+                    valueReadout?.text = if (currentEnabled) numText else "OFF"
+                    bubbleLabel?.text = if (currentEnabled) numText else "OFF"
                     onGainChanged(db)
                 }
 
@@ -392,8 +440,28 @@ class FloatingVolumeOverlay(
         }
         gainSeekBar = seekBar
 
+        val readout = TextView(context).apply {
+            text = formatNumberOnly(currentGainDb)
+            setTextColor(accentColorFor(currentGainDb, currentEnabled))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            maxLines = 1
+            minWidth = dp(28)
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dp(30)
+            ).apply {
+                marginStart = dp(2)
+                marginEnd = dp(2)
+            }
+        }
+        valueReadout = readout
+
         sliderRow.addView(mBtn)
         sliderRow.addView(seekBar)
+        sliderRow.addView(readout)
         sliderRow.addView(pBtn)
 
         panel.addView(headerRow)
@@ -410,11 +478,11 @@ class FloatingVolumeOverlay(
         return TextView(context).apply {
             text = symbol
             setTextColor(textColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            background = roundedRect(COLOR_SURFACE_VARIANT, COLOR_BORDER, dp(1), dp(6))
-            layoutParams = LinearLayout.LayoutParams(dp(24), dp(24)).apply {
+            background = roundedRect(COLOR_SURFACE_VARIANT, COLOR_BORDER, dp(1), dp(5))
+            layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply {
                 marginStart = dp(marginStartDp)
             }
             setOnClickListener { onClick() }
@@ -431,12 +499,12 @@ class FloatingVolumeOverlay(
         return TextView(context).apply {
             text = label
             setTextColor(textColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             maxLines = 1
-            background = roundedRect(COLOR_SURFACE_VARIANT, COLOR_BORDER, dp(1), dp(8))
-            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply {
+            background = roundedRect(COLOR_SURFACE_VARIANT, COLOR_BORDER, dp(1), dp(7))
+            layoutParams = LinearLayout.LayoutParams(dp(24), dp(28)).apply {
                 marginStart = dp(marginStartDp)
                 marginEnd = dp(marginEndDp)
             }
@@ -500,29 +568,35 @@ class FloatingVolumeOverlay(
         }
     }
 
-    private fun clampToScreenBounds() {
+    private fun clampToScreenBounds(useTargetSize: Boolean = false) {
         val params = layoutParams ?: return
         val view = rootView ?: return
-        clampParams(params, view)
+        clampParams(params, view, useTargetSize)
         try {
             windowManager.updateViewLayout(view, params)
         } catch (_: Throwable) {}
     }
 
-    private fun clampParams(params: WindowManager.LayoutParams, view: View) {
+    private fun clampParams(params: WindowManager.LayoutParams, view: View, useTargetSize: Boolean = false) {
         val metrics = context.resources.displayMetrics
-        val viewWidth = if (view.width > 0) view.width else if (isCollapsedToBubble) dp(BUBBLE_SIZE_DP) else dp(PANEL_WIDTH_DP)
-        val viewHeight = if (view.height > 0) view.height else if (isCollapsedToBubble) dp(BUBBLE_SIZE_DP) else dp(84)
+        val panelWidthDp = if (currentStyle == OverlayStyle.BUTTONS_ONLY) {
+            PANEL_WIDTH_BUTTONS_DP
+        } else {
+            PANEL_WIDTH_FULL_DP
+        }
+        val targetWidth = if (isCollapsedToBubble) dp(BUBBLE_SIZE_DP) else dp(panelWidthDp)
+        val viewWidth = if (!useTargetSize && view.width > 0) view.width else targetWidth
+        val viewHeight = if (!useTargetSize && view.height > 0) view.height else if (isCollapsedToBubble) dp(BUBBLE_SIZE_DP) else dp(68)
         val maxX = (metrics.widthPixels - viewWidth).coerceAtLeast(0)
         val maxY = (metrics.heightPixels - viewHeight - dp(24)).coerceAtLeast(0)
         params.x = params.x.coerceIn(0, maxX)
         params.y = params.y.coerceIn(dp(24), maxY)
     }
 
-    private fun applySeekBarColors(seekBar: SeekBar, accent: Int) {
-        val trackBg = roundedRect(COLOR_SURFACE_VARIANT, 0, 0, dp(4))
+    private fun applySeekBarColors(seekBar: SeekBar, accent: Int, labelText: String) {
+        val trackBg = roundedRect(COLOR_SURFACE_VARIANT, 0, 0, dp(3))
         val trackFill = ClipDrawable(
-            roundedRect(accent, 0, 0, dp(4)),
+            roundedRect(accent, 0, 0, dp(3)),
             Gravity.START,
             ClipDrawable.HORIZONTAL
         )
@@ -530,23 +604,28 @@ class FloatingVolumeOverlay(
             setId(0, android.R.id.background)
             setId(1, android.R.id.progress)
         }
-        // Explicitly thicken track height across all Android versions
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            layer.setLayerHeight(0, dp(8))
-            layer.setLayerHeight(1, dp(8))
+            layer.setLayerHeight(0, dp(6))
+            layer.setLayerHeight(1, dp(6))
             layer.setLayerGravity(0, Gravity.CENTER_VERTICAL)
             layer.setLayerGravity(1, Gravity.CENTER_VERTICAL)
         }
         seekBar.progressDrawable = layer
 
-        val thumb = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setSize(dp(22), dp(22))
-            setColor(accent)
-            setStroke(dp(2f), COLOR_BACKGROUND)
-        }
+        val thumb = thumbBadge ?: ThumbBadgeDrawable(
+            widthPx = dp(24),
+            heightPx = dp(18),
+            cornerRadiusPx = dp(6f),
+            strokeWidthPx = dp(1f),
+            textSizePx = TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_SP,
+                9.5f,
+                context.resources.displayMetrics
+            )
+        ).also { thumbBadge = it }
+        thumb.update(labelText, accent, currentEnabled)
         seekBar.thumb = thumb
-        seekBar.thumbOffset = dp(11)
+        seekBar.thumbOffset = dp(12)
     }
 
     private fun roundedRect(fillColor: Int, strokeColor: Int, strokeWidthPx: Int, radiusPx: Int): GradientDrawable {
@@ -575,22 +654,91 @@ class FloatingVolumeOverlay(
         return ((raw * 10f).roundToInt() / 10f).coerceIn(MIN_DB, MAX_DB)
     }
 
-    private fun formatDb(db: Float): String {
-        val rounded = (db * 10f).roundToInt() / 10f
-        return when {
-            rounded > 0f -> "+$rounded dB"
-            rounded == 0f || rounded == -0f -> "0 dB"
-            else -> "$rounded dB"
-        }
-    }
-
-    private fun formatDbShort(db: Float): String {
+    private fun formatNumberOnly(db: Float): String {
         val rounded = db.roundToInt()
         return when {
             rounded > 0 -> "+$rounded"
-            rounded == 0 -> "0dB"
+            rounded == 0 -> "0"
             else -> "$rounded"
         }
+    }
+
+    /**
+     * Sleek Space Gray rounded-pill SeekBar thumb that renders the numeric gain value
+     * directly on the slider track without allocating new drawables on each drag frame.
+     */
+    private class ThumbBadgeDrawable(
+        private val widthPx: Int,
+        private val heightPx: Int,
+        private val cornerRadiusPx: Int,
+        private val strokeWidthPx: Int,
+        textSizePx: Float
+    ) : Drawable() {
+        private var label: String = "0"
+        private var fillColor: Int = COLOR_SURFACE_VARIANT
+        private var strokeColor: Int = COLOR_BORDER_STRONG
+        private var textColor: Int = COLOR_TEXT_PRIMARY
+        private val rect = RectF()
+
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = strokeWidthPx.toFloat()
+        }
+        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.DEFAULT_BOLD
+            textSize = textSizePx
+        }
+
+        fun update(newLabel: String, accentColor: Int, enabled: Boolean) {
+            label = newLabel
+            fillColor = if (enabled) COLOR_SURFACE_VARIANT else COLOR_SURFACE
+            strokeColor = if (enabled) accentColor else COLOR_DISABLED
+            textColor = if (enabled) accentColor else COLOR_DISABLED
+            invalidateSelf()
+        }
+
+        override fun getIntrinsicWidth(): Int = widthPx
+        override fun getIntrinsicHeight(): Int = heightPx
+
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            val cx = b.exactCenterX()
+            val cy = b.exactCenterY()
+            val halfW = widthPx / 2f
+            val halfH = heightPx / 2f
+            val inset = strokeWidthPx / 2f
+            rect.set(cx - halfW + inset, cy - halfH + inset, cx + halfW - inset, cy + halfH - inset)
+
+            fillPaint.color = fillColor
+            canvas.drawRoundRect(rect, cornerRadiusPx.toFloat(), cornerRadiusPx.toFloat(), fillPaint)
+
+            strokePaint.color = strokeColor
+            canvas.drawRoundRect(rect, cornerRadiusPx.toFloat(), cornerRadiusPx.toFloat(), strokePaint)
+
+            textPaint.color = textColor
+            val fm = textPaint.fontMetrics
+            val baseline = rect.centerY() - (fm.ascent + fm.descent) / 2f
+            canvas.drawText(label, rect.centerX(), baseline, textPaint)
+        }
+
+        override fun setAlpha(alpha: Int) {
+            fillPaint.alpha = alpha
+            strokePaint.alpha = alpha
+            textPaint.alpha = alpha
+        }
+
+        override fun setColorFilter(colorFilter: ColorFilter?) {
+            fillPaint.colorFilter = colorFilter
+            strokePaint.colorFilter = colorFilter
+            textPaint.colorFilter = colorFilter
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
     }
 
     private fun adjustAlpha(color: Int, factor: Float): Int {
@@ -614,8 +762,9 @@ class FloatingVolumeOverlay(
         private const val MIN_DB = -24f
         private const val MAX_DB = 20f
         private const val SEEK_MAX = 440 // 0.1 dB precision across 44 dB range
-        private const val PANEL_WIDTH_DP = 250
-        private const val BUBBLE_SIZE_DP = 48
+        private const val PANEL_WIDTH_FULL_DP = 132
+        private const val PANEL_WIDTH_BUTTONS_DP = 112
+        private const val BUBBLE_SIZE_DP = 46
 
         private const val KEY_OVERLAY_X = "floating_overlay_x"
         private const val KEY_OVERLAY_Y = "floating_overlay_y"

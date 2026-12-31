@@ -21,6 +21,7 @@ import com.example.R
 import com.example.data.PresetRepository
 import com.example.model.EqMode
 import com.example.model.EqPreset
+import com.example.model.OverlayStyle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -42,6 +43,8 @@ class EqualizerService : Service() {
         const val ACTION_SHOW_OVERLAY = "com.example.service.ACTION_SHOW_OVERLAY"
         const val ACTION_HIDE_OVERLAY = "com.example.service.ACTION_HIDE_OVERLAY"
         const val ACTION_TOGGLE_OVERLAY = "com.example.service.ACTION_TOGGLE_OVERLAY"
+        const val ACTION_SET_OVERLAY_STYLE = "com.example.service.ACTION_SET_OVERLAY_STYLE"
+        const val EXTRA_OVERLAY_STYLE = "extra_overlay_style"
 
         fun start(context: Context) {
             val intent = Intent(context, EqualizerService::class.java).apply {
@@ -66,6 +69,16 @@ class EqualizerService : Service() {
                 } else {
                     context.startService(intent)
                 }
+            } catch (_: Throwable) {}
+        }
+
+        fun setOverlayStyle(context: Context, style: OverlayStyle) {
+            val intent = Intent(context, EqualizerService::class.java).apply {
+                action = ACTION_SET_OVERLAY_STYLE
+                putExtra(EXTRA_OVERLAY_STYLE, style.name)
+            }
+            try {
+                context.startService(intent)
             } catch (_: Throwable) {}
         }
 
@@ -124,9 +137,6 @@ class EqualizerService : Service() {
             context = applicationContext,
             onGainChanged = { db ->
                 audioManager.setMasterGain(db)
-            },
-            onCloseRequested = {
-                hideOverlayInternal()
             }
         )
         createNotificationChannel()
@@ -179,7 +189,8 @@ class EqualizerService : Service() {
             audioManager.setOverlayVisibleState(false)
             return
         }
-        floatingOverlay.show(audioManager.getMasterGainDb(), audioManager.isEnabled())
+        val style = repository.loadFloatingOverlayStyle()
+        floatingOverlay.show(audioManager.getMasterGainDb(), audioManager.isEnabled(), style)
         repository.saveFloatingOverlayEnabled(floatingOverlay.isShowing)
         audioManager.setOverlayVisibleState(floatingOverlay.isShowing)
         updateNotification()
@@ -260,6 +271,18 @@ class EqualizerService : Service() {
                 } else {
                     showOverlayInternal()
                 }
+            }
+            ACTION_SET_OVERLAY_STYLE -> {
+                val styleName = intent?.getStringExtra(EXTRA_OVERLAY_STYLE)
+                val style = styleName?.let {
+                    try {
+                        OverlayStyle.valueOf(it)
+                    } catch (_: Throwable) {
+                        null
+                    }
+                } ?: repository.loadFloatingOverlayStyle()
+                repository.saveFloatingOverlayStyle(style)
+                floatingOverlay.setStyle(style)
             }
             ACTION_REFRESH -> {
                 updateNotification()

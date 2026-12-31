@@ -8,7 +8,7 @@ enum class OverlayStyle(
     val subtitleRu: String
 ) {
     FULL(
-        shortTitleRu = "Шкала ±",
+        shortTitleRu = "Шкала и ±1",
         subtitleRu = "Ползунок и кнопки ±1 поверх приложений"
     ),
     SLIDER_ONLY(
@@ -16,7 +16,15 @@ enum class OverlayStyle(
         subtitleRu = "Только ползунок поверх приложений"
     ),
     BUTTONS_ONLY(
-        shortTitleRu = "Только ±",
+        shortTitleRu = "Только ±1",
         subtitleRu = "Только кнопки ±1 поверх приложений"
+    ),
+    SLIM(
+        shortTitleRu = "Одна строка",
+        subtitleRu = "Без полосы переноса • удержание 2 сек"
+    ),
+    SLIM_FAST(
+        shortTitleRu = "Громкость 1 с",
+        subtitleRu = "Общая громкость телефона (0–100) • удержание 1 сек"
     )
 }

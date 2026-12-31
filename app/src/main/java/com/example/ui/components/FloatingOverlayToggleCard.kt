@@ -143,47 +143,67 @@ fun FloatingOverlayToggleCard(
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier.padding(bottom = 2.dp)
             )
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                OverlayStyle.entries.forEach { style ->
-                    val isSelected = overlayStyle == style
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .minimumInteractiveComponentSize()
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { onSelectStyle(style) }
-                            .testTag("overlay_style_${style.name.lowercase()}"),
-                        contentAlignment = Alignment.Center
+                OverlayStyle.entries.chunked(2).forEach { rowStyles ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(
-                                    if (isSelected) NeonCyan.copy(alpha = 0.20f) else StudioSurfaceVariant
-                                )
-                                .border(
-                                    width = 1.dp,
-                                    color = if (isSelected) NeonCyan else StudioCardBorder,
-                                    shape = RoundedCornerShape(10.dp)
-                                )
-                                .padding(horizontal = 6.dp, vertical = 7.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = style.shortTitleRu,
-                                color = if (isSelected) NeonCyan else TextSecondary,
-                                fontSize = 11.sp,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                        rowStyles.forEach { style ->
+                            val isSelected = overlayStyle == style
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onSelectStyle(style) }
+                                    .testTag("overlay_style_${style.name.lowercase()}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(
+                                            if (isSelected) NeonCyan.copy(alpha = 0.20f) else StudioSurfaceVariant
+                                        )
+                                        .border(
+                                            width = 1.dp,
+                                            color = if (isSelected) NeonCyan else StudioCardBorder,
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        if (style == OverlayStyle.SLIM_FAST) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(7.dp)
+                                                    .clip(RoundedCornerShape(4.dp))
+                                                    .background(NeonCyan)
+                                            )
+                                        }
+                                        Text(
+                                            text = style.shortTitleRu,
+                                            color = if (isSelected) NeonCyan else TextSecondary,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }

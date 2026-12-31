@@ -1,13 +1,20 @@
 package com.example.service
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.Typeface
@@ -15,19 +22,23 @@ import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
+import android.media.AudioManager
 import android.os.Build
 import android.provider.Settings
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.view.animation.LinearInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.model.OverlayStyle
 import kotlin.math.abs
@@ -44,6 +55,7 @@ class FloatingVolumeOverlay(
     private val onGainChanged: (Float) -> Unit
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val systemAudioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val prefs = context.getSharedPreferences("pro_eq_prefs", Context.MODE_PRIVATE)
 
     private var rootView: View? = null
@@ -53,7 +65,12 @@ class FloatingVolumeOverlay(
     private var bubbleLabel: TextView? = null
     private var bubbleStrokeBg: GradientDrawable? = null
 
+    private var headerRowView: LinearLayout? = null
     private var statusDotBg: GradientDrawable? = null
+    private var inlineDotView: View? = null
+    private var inlineStatusDotBg: GradientDrawable? = null
+    private var inlineMinBtn: TextView? = null
+    private var inlineMinBtnBg: HoldProgressDrawable? = null
     private var thumbBadge: ThumbBadgeDrawable? = null
     private var gainSeekBar: SeekBar? = null
     private var valueReadout: TextView? = null
@@ -67,13 +84,31 @@ class FloatingVolumeOverlay(
     private var currentEnabled = true
     private var isUserSeeking = false
     private var lastAppliedAccent: Int? = null
+    private var activeHoldAnimator: ValueAnimator? = null
+    private var isVolumeReceiverRegistered = false
+    private var lastSystemVolume: Int = -1
+
+    private val volumeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            if (intent?.action == ACTION_VOLUME_CHANGED &&
+                rootView != null &&
+                currentStyle == OverlayStyle.SLIM_FAST &&
+                !isUserSeeking
+            ) {
+                updateState(currentGainDb, currentEnabled)
+            }
+        }
+    }
 
     val isShowing: Boolean
         get() = rootView != null
 
     fun setStyle(style: OverlayStyle) {
         if (currentStyle == style) return
+        cancelHoldAnimation()
         currentStyle = style
+        lastAppliedAccent = null
+        syncVolumeReceiver()
         if (rootView != null) {
             applyOverlayStyle()
             updateState(currentGainDb, currentEnabled)
@@ -132,15 +167,19 @@ class FloatingVolumeOverlay(
             windowManager.addView(container, params)
             rootView = container
             layoutParams = params
+            syncVolumeReceiver()
             clampToScreenBounds(useTargetSize = true)
             updateState(currentGainDb, currentEnabled)
         } catch (_: Throwable) {
             rootView = null
             layoutParams = null
+            unregisterVolumeReceiver()
         }
     }
 
     fun hide() {
+        cancelHoldAnimation()
+        unregisterVolumeReceiver()
         val view = rootView ?: return
         try {
             windowManager.removeView(view)
@@ -151,7 +190,12 @@ class FloatingVolumeOverlay(
         bubbleView = null
         bubbleLabel = null
         bubbleStrokeBg = null
+        headerRowView = null
         statusDotBg = null
+        inlineDotView = null
+        inlineStatusDotBg = null
+        inlineMinBtn = null
+        inlineMinBtnBg = null
         thumbBadge = null
         gainSeekBar = null
         valueReadout = null
@@ -165,33 +209,54 @@ class FloatingVolumeOverlay(
         currentGainDb = gainDb.coerceIn(MIN_DB, MAX_DB)
         currentEnabled = enabled
 
-        val accent = accentColorFor(currentGainDb, currentEnabled)
-        val numText = formatNumberOnly(currentGainDb)
+        val isSystemMode = currentStyle == OverlayStyle.SLIM_FAST
+        val controlEnabled = if (isSystemMode) true else currentEnabled
 
-        statusDotBg?.setColor(if (currentEnabled) COLOR_SILVER_LIGHT else COLOR_DISABLED)
+        val accent = if (isSystemMode) {
+            COLOR_FAST_BTN_TEXT
+        } else {
+            accentColorFor(currentGainDb, currentEnabled)
+        }
+        val numText = if (isSystemMode) {
+            readSystemVolumePercent().toString()
+        } else {
+            formatNumberOnly(currentGainDb)
+        }
+
+        val dotColor = if (currentEnabled) COLOR_SILVER_LIGHT else COLOR_DISABLED
+        statusDotBg?.setColor(dotColor)
+        inlineStatusDotBg?.setColor(dotColor)
 
         panelBorderBg?.setStroke(
             dp(1f),
-            adjustAlpha(COLOR_BORDER_STRONG, if (currentEnabled) 0.85f else 0.45f)
+            if (isSystemMode) {
+                adjustAlpha(COLOR_FAST_BTN_STROKE, 0.90f)
+            } else {
+                adjustAlpha(COLOR_BORDER_STRONG, if (currentEnabled) 0.85f else 0.45f)
+            }
         )
 
         gainSeekBar?.apply {
-            isEnabled = currentEnabled
+            isEnabled = controlEnabled
+            val targetMax = if (isSystemMode) SYSTEM_VOL_SEEK_MAX else SEEK_MAX
+            if (max != targetMax) {
+                max = targetMax
+            }
             if (!isUserSeeking) {
-                progress = dbToProgress(currentGainDb)
+                progress = if (isSystemMode) readSystemVolumePercent() else dbToProgress(currentGainDb)
             }
             if (lastAppliedAccent != accent) {
-                applySeekBarColors(this, accent, numText)
+                applySeekBarColors(this, accent, numText, controlEnabled)
                 lastAppliedAccent = accent
             } else {
-                thumbBadge?.update(numText, accent, currentEnabled)
+                thumbBadge?.update(numText, accent, controlEnabled)
                 invalidate()
             }
         }
 
         valueReadout?.apply {
             text = if (currentEnabled) numText else "OFF"
-            setTextColor(accent)
+            setTextColor(accentColorFor(currentGainDb, currentEnabled))
         }
 
         listOf(minusBtn, plusBtn).forEach { btn ->
@@ -204,12 +269,58 @@ class FloatingVolumeOverlay(
 
         bubbleStrokeBg?.setStroke(
             dp(1.2f),
-            adjustAlpha(COLOR_BORDER_STRONG, if (currentEnabled) 0.85f else 0.45f)
+            if (isSystemMode) {
+                adjustAlpha(COLOR_FAST_BTN_STROKE, 0.95f)
+            } else {
+                adjustAlpha(COLOR_BORDER_STRONG, if (currentEnabled) 0.85f else 0.45f)
+            }
         )
         bubbleLabel?.apply {
-            text = if (currentEnabled) numText else "OFF"
-            setTextColor(if (currentEnabled) COLOR_TEXT_PRIMARY else COLOR_DISABLED)
+            text = if (isSystemMode) numText else if (currentEnabled) numText else "OFF"
+            setTextColor(
+                when {
+                    isSystemMode -> COLOR_FAST_BTN_TEXT
+                    currentEnabled -> COLOR_TEXT_PRIMARY
+                    else -> COLOR_DISABLED
+                }
+            )
         }
+    }
+
+    private fun readSystemVolumePercent(): Int {
+        return try {
+            val maxVol = systemAudioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val currVol = systemAudioManager.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, maxVol)
+            lastSystemVolume = currVol
+            ((currVol.toFloat() / maxVol) * 100f).roundToInt().coerceIn(0, 100)
+        } catch (_: Throwable) {
+            0
+        }
+    }
+
+    private fun syncVolumeReceiver() {
+        val shouldRegister = rootView != null && currentStyle == OverlayStyle.SLIM_FAST
+        if (shouldRegister && !isVolumeReceiverRegistered) {
+            try {
+                ContextCompat.registerReceiver(
+                    context,
+                    volumeReceiver,
+                    IntentFilter(ACTION_VOLUME_CHANGED),
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+                isVolumeReceiverRegistered = true
+            } catch (_: Throwable) {}
+        } else if (!shouldRegister) {
+            unregisterVolumeReceiver()
+        }
+    }
+
+    private fun unregisterVolumeReceiver() {
+        if (!isVolumeReceiverRegistered) return
+        try {
+            context.unregisterReceiver(volumeReceiver)
+        } catch (_: Throwable) {}
+        isVolumeReceiverRegistered = false
     }
 
     fun onConfigurationChanged() {
@@ -217,20 +328,25 @@ class FloatingVolumeOverlay(
     }
 
     private fun applyModeVisibility() {
+        cancelHoldAnimation()
         bubbleView?.visibility = if (isCollapsedToBubble) View.VISIBLE else View.GONE
         expandedPanel?.visibility = if (isCollapsedToBubble) View.GONE else View.VISIBLE
         prefs.edit().putBoolean(KEY_OVERLAY_COLLAPSED, isCollapsedToBubble).apply()
     }
 
     private fun applyOverlayStyle() {
-        val showSlider = currentStyle != OverlayStyle.BUTTONS_ONLY
-        val showButtons = currentStyle != OverlayStyle.SLIDER_ONLY
+        val isSlim = currentStyle == OverlayStyle.SLIM || currentStyle == OverlayStyle.SLIM_FAST
+        val isSlimFast = currentStyle == OverlayStyle.SLIM_FAST
         val isButtonsOnly = currentStyle == OverlayStyle.BUTTONS_ONLY
+        val showSlider = !isButtonsOnly
+        val showButtons = currentStyle == OverlayStyle.FULL || isButtonsOnly
 
         val targetWidthPx = dp(
             if (isButtonsOnly) PANEL_WIDTH_BUTTONS_DP else PANEL_WIDTH_FULL_DP
         )
+        val verticalPadPx = dp(if (isSlim) 4 else 5)
         expandedPanel?.let { panel ->
+            panel.setPadding(dp(4), verticalPadPx, dp(4), verticalPadPx)
             val lp = panel.layoutParams
             if (lp != null && lp.width != targetWidthPx) {
                 lp.width = targetWidthPx
@@ -238,6 +354,21 @@ class FloatingVolumeOverlay(
             }
             panel.requestLayout()
         }
+
+        headerRowView?.visibility = if (isSlim) View.GONE else View.VISIBLE
+        inlineDotView?.visibility = if (isSlim) View.VISIBLE else View.GONE
+        inlineMinBtn?.visibility = if (isSlim) View.VISIBLE else View.GONE
+        inlineMinBtnBg?.setPalette(
+            newFillColor = if (isSlimFast) COLOR_FAST_BTN_FILL else COLOR_SURFACE_VARIANT,
+            newProgressColor = if (isSlimFast) {
+                adjustAlpha(COLOR_FAST_BTN_ACCENT, 0.42f)
+            } else {
+                adjustAlpha(COLOR_SILVER_LIGHT, 0.36f)
+            },
+            newStrokeColor = if (isSlimFast) COLOR_FAST_BTN_STROKE else COLOR_BORDER,
+            newActiveStrokeColor = if (isSlimFast) COLOR_FAST_BTN_ACCENT else COLOR_SILVER_LIGHT
+        )
+        inlineMinBtn?.setTextColor(if (isSlimFast) COLOR_FAST_BTN_TEXT else COLOR_TEXT_SECONDARY)
 
         gainSeekBar?.visibility = if (showSlider) View.VISIBLE else View.GONE
         valueReadout?.visibility = if (isButtonsOnly) View.VISIBLE else View.GONE
@@ -346,6 +477,7 @@ class FloatingVolumeOverlay(
             )
             setPadding(dp(3), 0, 0, dp(3))
         }
+        headerRowView = headerRow
 
         val dotBg = roundedRect(COLOR_SILVER_LIGHT, COLOR_SILVER_LIGHT, 0, dp(3))
         statusDotBg = dotBg
@@ -373,10 +505,10 @@ class FloatingVolumeOverlay(
         }
         dragZone.addView(dragGrip)
 
-        val minBtn = buildIconTextButton("—", COLOR_TEXT_SECONDARY) {
+        val minBtn = buildHoldMinimizeButton("—", COLOR_TEXT_SECONDARY) {
             isCollapsedToBubble = true
             applyModeVisibility()
-            clampToScreenBounds()
+            clampToScreenBounds(useTargetSize = true)
         }
 
         headerRow.addView(dot)
@@ -413,11 +545,29 @@ class FloatingVolumeOverlay(
                 dp(30),
                 1f
             )
-            setPadding(dp(12), 0, dp(12), 0)
+            setPadding(dp(13), 0, dp(13), 0)
             splitTrack = false
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                     if (!fromUser) return
+                    if (currentStyle == OverlayStyle.SLIM_FAST) {
+                        val maxVol = systemAudioManager
+                            .getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                            .coerceAtLeast(1)
+                        val targetVol = ((progress / 100f) * maxVol).roundToInt().coerceIn(0, maxVol)
+                        val percent = ((targetVol.toFloat() / maxVol) * 100f).roundToInt().coerceIn(0, 100)
+                        val numText = percent.toString()
+                        thumbBadge?.update(numText, COLOR_FAST_BTN_TEXT, true)
+                        sb?.invalidate()
+                        bubbleLabel?.text = numText
+                        if (targetVol != lastSystemVolume) {
+                            lastSystemVolume = targetVol
+                            try {
+                                systemAudioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+                            } catch (_: Throwable) {}
+                        }
+                        return
+                    }
                     val db = progressToDb(progress)
                     currentGainDb = db
                     val numText = formatNumberOnly(db)
@@ -431,10 +581,18 @@ class FloatingVolumeOverlay(
 
                 override fun onStartTrackingTouch(sb: SeekBar?) {
                     isUserSeeking = true
+                    if (currentStyle == OverlayStyle.SLIM_FAST) {
+                        try {
+                            lastSystemVolume = systemAudioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                        } catch (_: Throwable) {}
+                    }
                 }
 
                 override fun onStopTrackingTouch(sb: SeekBar?) {
                     isUserSeeking = false
+                    if (currentStyle == OverlayStyle.SLIM_FAST) {
+                        sb?.progress = readSystemVolumePercent()
+                    }
                 }
             })
         }
@@ -459,33 +617,161 @@ class FloatingVolumeOverlay(
         }
         valueReadout = readout
 
+        val inlineDotBg = roundedRect(COLOR_SILVER_LIGHT, COLOR_SILVER_LIGHT, 0, dp(3))
+        inlineStatusDotBg = inlineDotBg
+        val inlineDot = View(context).apply {
+            background = inlineDotBg
+            isClickable = false
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(dp(6), dp(6)).apply {
+                marginStart = dp(3)
+                marginEnd = dp(2)
+            }
+        }
+        inlineDotView = inlineDot
+
+        val slimMinBtn = buildHoldMinimizeButton(
+            symbol = "—",
+            textColor = COLOR_TEXT_SECONDARY,
+            marginStartDp = 2,
+            durationProvider = {
+                if (currentStyle == OverlayStyle.SLIM_FAST) MINIMIZE_HOLD_FAST_MS else MINIMIZE_HOLD_MS
+            },
+            normalTextColorProvider = {
+                if (currentStyle == OverlayStyle.SLIM_FAST) COLOR_FAST_BTN_TEXT else COLOR_TEXT_SECONDARY
+            },
+            onDrawableCreated = { inlineMinBtnBg = it }
+        ) {
+            isCollapsedToBubble = true
+            applyModeVisibility()
+            clampToScreenBounds(useTargetSize = true)
+        }.apply {
+            visibility = View.GONE
+        }
+        inlineMinBtn = slimMinBtn
+
+        sliderRow.addView(inlineDot)
         sliderRow.addView(mBtn)
         sliderRow.addView(seekBar)
         sliderRow.addView(readout)
         sliderRow.addView(pBtn)
+        sliderRow.addView(slimMinBtn)
 
         panel.addView(headerRow)
         panel.addView(sliderRow)
         return panel
     }
 
-    private fun buildIconTextButton(
+    private fun cancelHoldAnimation() {
+        activeHoldAnimator?.cancel()
+        activeHoldAnimator = null
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun buildHoldMinimizeButton(
         symbol: String,
         textColor: Int,
         marginStartDp: Int = 0,
-        onClick: () -> Unit
+        durationProvider: () -> Long = { MINIMIZE_HOLD_MS },
+        normalTextColorProvider: () -> Int = { textColor },
+        onDrawableCreated: ((HoldProgressDrawable) -> Unit)? = null,
+        onHoldComplete: () -> Unit
     ): TextView {
+        val progressBg = HoldProgressDrawable(
+            fillColor = COLOR_SURFACE_VARIANT,
+            progressColor = adjustAlpha(COLOR_SILVER_LIGHT, 0.36f),
+            strokeColor = COLOR_BORDER,
+            activeStrokeColor = COLOR_SILVER_LIGHT,
+            strokeWidthPx = dp(1),
+            cornerRadiusPx = dp(5f)
+        ).also { onDrawableCreated?.invoke(it) }
+        val touchSlop = dp(12)
+
         return TextView(context).apply {
             text = symbol
-            setTextColor(textColor)
+            setTextColor(normalTextColorProvider())
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            background = roundedRect(COLOR_SURFACE_VARIANT, COLOR_BORDER, dp(1), dp(5))
+            background = progressBg
             layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply {
                 marginStart = dp(marginStartDp)
             }
-            setOnClickListener { onClick() }
+
+            var isHolding = false
+            var wasCancelled = false
+
+            fun resetHold() {
+                isHolding = false
+                wasCancelled = true
+                activeHoldAnimator?.cancel()
+                activeHoldAnimator = null
+                progressBg.setProgress(0f)
+                setTextColor(normalTextColorProvider())
+            }
+
+            setOnTouchListener { view, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        view.parent?.requestDisallowInterceptTouchEvent(true)
+                        cancelHoldAnimation()
+                        isHolding = true
+                        wasCancelled = false
+                        setTextColor(COLOR_PURE_WHITE)
+
+                        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+                            duration = durationProvider()
+                            interpolator = LinearInterpolator()
+                            addUpdateListener { anim ->
+                                progressBg.setProgress(anim.animatedValue as Float)
+                            }
+                            addListener(object : AnimatorListenerAdapter() {
+                                override fun onAnimationCancel(animation: Animator) {
+                                    wasCancelled = true
+                                }
+
+                                override fun onAnimationEnd(animation: Animator) {
+                                    val completed = isHolding && !wasCancelled
+                                    isHolding = false
+                                    if (activeHoldAnimator === animation) {
+                                        activeHoldAnimator = null
+                                    }
+                                    progressBg.setProgress(0f)
+                                    setTextColor(normalTextColorProvider())
+                                    if (completed && rootView != null) {
+                                        try {
+                                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                        } catch (_: Throwable) {}
+                                        onHoldComplete()
+                                    }
+                                }
+                            })
+                        }
+                        activeHoldAnimator = animator
+                        animator.start()
+                        true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        if (isHolding) {
+                            val outOfBounds = event.x < -touchSlop ||
+                                event.y < -touchSlop ||
+                                event.x > view.width + touchSlop ||
+                                event.y > view.height + touchSlop
+                            if (outOfBounds) {
+                                resetHold()
+                            }
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        if (isHolding) {
+                            resetHold()
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
         }
     }
 
@@ -585,15 +871,25 @@ class FloatingVolumeOverlay(
             PANEL_WIDTH_FULL_DP
         }
         val targetWidth = if (isCollapsedToBubble) dp(BUBBLE_SIZE_DP) else dp(panelWidthDp)
+        val fallbackHeight = when {
+            isCollapsedToBubble -> dp(BUBBLE_SIZE_DP)
+            currentStyle == OverlayStyle.SLIM || currentStyle == OverlayStyle.SLIM_FAST -> dp(38)
+            else -> dp(68)
+        }
         val viewWidth = if (!useTargetSize && view.width > 0) view.width else targetWidth
-        val viewHeight = if (!useTargetSize && view.height > 0) view.height else if (isCollapsedToBubble) dp(BUBBLE_SIZE_DP) else dp(68)
+        val viewHeight = if (!useTargetSize && view.height > 0) view.height else fallbackHeight
         val maxX = (metrics.widthPixels - viewWidth).coerceAtLeast(0)
         val maxY = (metrics.heightPixels - viewHeight - dp(24)).coerceAtLeast(0)
         params.x = params.x.coerceIn(0, maxX)
         params.y = params.y.coerceIn(dp(24), maxY)
     }
 
-    private fun applySeekBarColors(seekBar: SeekBar, accent: Int, labelText: String) {
+    private fun applySeekBarColors(
+        seekBar: SeekBar,
+        accent: Int,
+        labelText: String,
+        thumbEnabled: Boolean = currentEnabled
+    ) {
         val trackBg = roundedRect(COLOR_SURFACE_VARIANT, 0, 0, dp(3))
         val trackFill = ClipDrawable(
             roundedRect(accent, 0, 0, dp(3)),
@@ -613,7 +909,7 @@ class FloatingVolumeOverlay(
         seekBar.progressDrawable = layer
 
         val thumb = thumbBadge ?: ThumbBadgeDrawable(
-            widthPx = dp(24),
+            widthPx = dp(26),
             heightPx = dp(18),
             cornerRadiusPx = dp(6f),
             strokeWidthPx = dp(1f),
@@ -623,9 +919,9 @@ class FloatingVolumeOverlay(
                 context.resources.displayMetrics
             )
         ).also { thumbBadge = it }
-        thumb.update(labelText, accent, currentEnabled)
+        thumb.update(labelText, accent, thumbEnabled)
         seekBar.thumb = thumb
-        seekBar.thumbOffset = dp(12)
+        seekBar.thumbOffset = dp(13)
     }
 
     private fun roundedRect(fillColor: Int, strokeColor: Int, strokeWidthPx: Int, radiusPx: Int): GradientDrawable {
@@ -741,6 +1037,97 @@ class FloatingVolumeOverlay(
         override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
     }
 
+    /**
+     * Space Gray button background that renders a smooth left-to-right progress fill
+     * while the user holds down the minimize button.
+     */
+    private class HoldProgressDrawable(
+        private var fillColor: Int,
+        private var progressColor: Int,
+        private var strokeColor: Int,
+        private var activeStrokeColor: Int,
+        private val strokeWidthPx: Int,
+        private val cornerRadiusPx: Int
+    ) : Drawable() {
+        private var progress = 0f
+        private val rect = RectF()
+        private val clipPath = Path()
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = strokeWidthPx.toFloat()
+        }
+
+        fun setPalette(
+            newFillColor: Int,
+            newProgressColor: Int,
+            newStrokeColor: Int,
+            newActiveStrokeColor: Int
+        ) {
+            fillColor = newFillColor
+            progressColor = newProgressColor
+            strokeColor = newStrokeColor
+            activeStrokeColor = newActiveStrokeColor
+            invalidateSelf()
+        }
+
+        fun setProgress(value: Float) {
+            val clamped = value.coerceIn(0f, 1f)
+            if (progress != clamped) {
+                progress = clamped
+                invalidateSelf()
+            }
+        }
+
+        override fun draw(canvas: Canvas) {
+            val inset = strokeWidthPx / 2f
+            rect.set(
+                bounds.left + inset,
+                bounds.top + inset,
+                bounds.right - inset,
+                bounds.bottom - inset
+            )
+            val radius = cornerRadiusPx.toFloat()
+
+            fillPaint.color = fillColor
+            canvas.drawRoundRect(rect, radius, radius, fillPaint)
+
+            if (progress > 0f) {
+                clipPath.reset()
+                clipPath.addRoundRect(rect, radius, radius, Path.Direction.CW)
+                val save = canvas.save()
+                canvas.clipPath(clipPath)
+                fillPaint.color = progressColor
+                canvas.drawRect(
+                    rect.left,
+                    rect.top,
+                    rect.left + rect.width() * progress,
+                    rect.bottom,
+                    fillPaint
+                )
+                canvas.restoreToCount(save)
+            }
+
+            strokePaint.color = if (progress > 0f) activeStrokeColor else strokeColor
+            canvas.drawRoundRect(rect, radius, radius, strokePaint)
+        }
+
+        override fun setAlpha(alpha: Int) {
+            fillPaint.alpha = alpha
+            strokePaint.alpha = alpha
+        }
+
+        override fun setColorFilter(colorFilter: ColorFilter?) {
+            fillPaint.colorFilter = colorFilter
+            strokePaint.colorFilter = colorFilter
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+    }
+
     private fun adjustAlpha(color: Int, factor: Float): Int {
         val alpha = (Color.alpha(color) * factor).roundToInt().coerceIn(0, 255)
         return Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))
@@ -762,9 +1149,13 @@ class FloatingVolumeOverlay(
         private const val MIN_DB = -24f
         private const val MAX_DB = 20f
         private const val SEEK_MAX = 440 // 0.1 dB precision across 44 dB range
+        private const val SYSTEM_VOL_SEEK_MAX = 100
+        private const val ACTION_VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"
         private const val PANEL_WIDTH_FULL_DP = 132
         private const val PANEL_WIDTH_BUTTONS_DP = 112
         private const val BUBBLE_SIZE_DP = 46
+        private const val MINIMIZE_HOLD_MS = 2000L
+        private const val MINIMIZE_HOLD_FAST_MS = 1000L
 
         private const val KEY_OVERLAY_X = "floating_overlay_x"
         private const val KEY_OVERLAY_Y = "floating_overlay_y"
@@ -781,6 +1172,12 @@ class FloatingVolumeOverlay(
         private const val COLOR_TEXT_PRIMARY = 0xFFE5E5EA.toInt()
         private const val COLOR_TEXT_SECONDARY = 0xFFA1A1A6.toInt()
         private const val COLOR_DISABLED = 0xFF636366.toInt()
+
+        // Distinct muted cyan accent for the 5th (SLIM_FAST, 1s hold) variant minimize button
+        private const val COLOR_FAST_BTN_FILL = 0xFF1A3A44.toInt()
+        private const val COLOR_FAST_BTN_STROKE = 0xFF2E7E90.toInt()
+        private const val COLOR_FAST_BTN_ACCENT = 0xFF00E5FF.toInt()
+        private const val COLOR_FAST_BTN_TEXT = 0xFF7CE8F5.toInt()
 
         fun canDrawOverlays(context: Context): Boolean {
             return Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)

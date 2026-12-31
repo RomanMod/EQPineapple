@@ -21,7 +21,7 @@ enum class OverlayStyle(
     ),
     SLIM(
         shortTitleRu = "Одна строка",
-        subtitleRu = "Без полосы переноса • удержание 2 сек"
+        subtitleRu = "Без полосы переноса • удержание 1 сек"
     ),
     SLIM_FAST(
         shortTitleRu = "Громкость 1 с",

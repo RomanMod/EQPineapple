@@ -634,9 +634,6 @@ class FloatingVolumeOverlay(
             symbol = "—",
             textColor = COLOR_TEXT_SECONDARY,
             marginStartDp = 2,
-            durationProvider = {
-                if (currentStyle == OverlayStyle.SLIM_FAST) MINIMIZE_HOLD_FAST_MS else MINIMIZE_HOLD_MS
-            },
             normalTextColorProvider = {
                 if (currentStyle == OverlayStyle.SLIM_FAST) COLOR_FAST_BTN_TEXT else COLOR_TEXT_SECONDARY
             },
@@ -1154,8 +1151,7 @@ class FloatingVolumeOverlay(
         private const val PANEL_WIDTH_FULL_DP = 132
         private const val PANEL_WIDTH_BUTTONS_DP = 112
         private const val BUBBLE_SIZE_DP = 46
-        private const val MINIMIZE_HOLD_MS = 2000L
-        private const val MINIMIZE_HOLD_FAST_MS = 1000L
+        private const val MINIMIZE_HOLD_MS = 1000L
 
         private const val KEY_OVERLAY_X = "floating_overlay_x"
         private const val KEY_OVERLAY_Y = "floating_overlay_y"
